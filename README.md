@@ -2,6 +2,8 @@
 
 **Statut : prototype live, pas une distribution complète.**
 
+➡️ [Étape 2 : fenêtres, souris, terminal et disque de données](docs/MILESTONE-2.md)
+
 ➡️ [Guide Linux Mint et VirtualBox](docs/VIRTUALBOX.md) — dépendances, compilation de l’ISO et réglages de la VM.
 
 Prototype de système Linux minimal avec un bureau graphique en C, inspiré de l’ergonomie de Windows 11 : barre des tâches centrée, menu Démarrer, fenêtres arrondies et personnalisation.
@@ -43,7 +45,7 @@ make image
 make run
 ```
 
-`make image` produit `os/initramfs.cpio.gz`, pas une ISO autonome. Le noyau `os/bzImage` est également nécessaire. L’image est volatile, sans installation ni persistance. Ne pas utiliser sur une machine de production.
+`make image` produit `os/initramfs.cpio.gz`, pas une ISO autonome. Le noyau `os/bzImage` est également nécessaire. L’image reste volatile par défaut. Un disque de données facultatif est décrit dans le guide de l’étape 2 ; ce chemin reste à valider en VM. Il n’y a pas d’installation sur disque. Ne pas utiliser sur une machine de production.
 
 Le Dockerfile fournit un environnement de compilation ; l’affichage QEMU nécessite une configuration graphique adaptée à l’hôte.
 
@@ -101,3 +103,8 @@ Les fonds d’écran artistiques viendront après la validation de cette base.
 Le bureau C utilise désormais une police TrueType embarquée (Atkinson Hyperlegible, licence OFL) avec anticrénelage via stb_truetype, et non des glyphes bitmap 8×8 agrandis. Les libellés utilisent des métriques proportionnelles ; le terminal conserve des cellules fixes. Les cercles et coins arrondis sont également anticrénelés. Les composants et leurs licences sont décrits dans `desktop/THIRD_PARTY.md`.
 
 `make test` vérifie la couverture alpha du texte, les accents, les métriques et l'absence de double mélange des panneaux translucides, en plus de la présentation hors écran. Ces contrôles ne garantissent pas les performances dans VirtualBox, le rendu HiDPI ou la qualité d'un bureau final. La bibliothèque de composants et les icônes restent à améliorer.
+
+
+## État après retours VirtualBox
+
+L'utilisateur a confirmé le démarrage de l'ISO et la disparition des flashs après le correctif hors écran. Cela ne valide pas automatiquement les changements ultérieurs. Le [guide étape 2](docs/MILESTONE-2.md) distingue les améliorations testées localement (clipping, PTY, réglages, entrée souris) du chemin expérimental de persistance SATA, non encore testé dans une VM. `make test` exécute ces tests natifs avec sanitizers.

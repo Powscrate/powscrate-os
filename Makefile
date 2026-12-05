@@ -1,5 +1,5 @@
 # Powscrate OS — commandes principales
-.PHONY: all desktop demo kernel image run web clean iso check boot-test test
+.PHONY: all desktop demo kernel image run web clean iso check boot-test test data-disk
 
 all: desktop
 
@@ -15,6 +15,9 @@ kernel:
 
 image:
 	./os/build-image.sh
+
+data-disk:
+	sh tools/create-data-disk.sh
 
 iso:
 	./os/build-iso.sh

@@ -21,6 +21,7 @@
 #include <linux/input.h>
 #include <sys/reboot.h>
 #include <linux/kd.h>
+#include <sys/stat.h>
 
 #define POWSCRATE_VERSION "1.0.0"
 #define TASKBAR_H 52
@@ -46,9 +47,41 @@ typedef struct {
     int accent;     /* index dans ACCENTS */
     int wall;       /* variante de fond d'écran */
     int anim;       /* animations activées */
+    int pointer_speed; /* pourcentage : 50..200 */
 } settings_t;
 
-static settings_t S = { 1, 0, 0, 1 };
+static settings_t S = { 1, 0, 0, 1, 100 };
+static int settings_saved;
+static char settings_path[1024];
+static void settings_load(void) {
+    const char *home = getenv("HOME");
+    if (!home || snprintf(settings_path, sizeof(settings_path), "%s/.config/powscrate.conf", home) >= (int)sizeof(settings_path)) {
+        settings_path[0] = 0; return;
+    }
+    FILE *f = fopen(settings_path, "r");
+    if (!f) return;
+    settings_t value;
+    if (fscanf(f, "POWSCRATE1 %d %d %d %d %d", &value.dark, &value.accent, &value.wall,
+               &value.anim, &value.pointer_speed) == 5 &&
+        (value.dark == 0 || value.dark == 1) && value.accent >= 0 && value.accent < 4 &&
+        value.wall >= 0 && value.wall < 3 && (value.anim == 0 || value.anim == 1) &&
+        value.pointer_speed >= 50 && value.pointer_speed <= 200) S = value;
+    fclose(f);
+}
+static int settings_save(void) {
+    if (!settings_path[0]) return 0;
+    char dir[1024], tmp[1100];
+    snprintf(dir, sizeof(dir), "%s/.config", getenv("HOME") ? getenv("HOME") : "/root");
+    if (mkdir(dir, 0700) != 0 && errno != EEXIST) return 0;
+    snprintf(tmp, sizeof(tmp), "%s.tmp", settings_path);
+    FILE *f = fopen(tmp, "w");
+    if (!f) return 0;
+    int ok = fprintf(f, "POWSCRATE1 %d %d %d %d %d\n", S.dark, S.accent, S.wall, S.anim, S.pointer_speed) > 0;
+    if (fflush(f) != 0 || fsync(fileno(f)) != 0) ok = 0;
+    if (fclose(f) != 0) ok = 0;
+    if (ok && rename(tmp, settings_path) == 0) return 1;
+    unlink(tmp); return 0;
+}
 static theme_t T;
 
 static void theme_apply(void) {
@@ -76,6 +109,7 @@ static void theme_apply(void) {
 }
 
 /* ---------------- État global ---------------- */
+static int needs_redraw = 1;
 static fb_t FB;
 static fb_t VIDEO;
 static uint8_t *last_frame;
@@ -214,23 +248,6 @@ static void icon_user(fb_t *f, int x, int y, int s, uint32_t c) {
     fb_circle(f, cx, y + s / 4, s / 6, c, 255);
     fb_circle(f, cx, y + s + s / 6, s / 3, c, 255);
 }
-static void icon_wifi(fb_t *f, int x, int y, int s, uint32_t c) {
-    int cx = x + s / 2, cy = y + s - 4;
-    for (int r = s / 4; r <= s / 2; r += s / 6) {
-        for (int a = 200; a <= 340; a++) {
-            double rad = a * 3.14159 / 180.0;
-            fb_put(f, cx + (int)(r * cos(rad)), cy + (int)(r * sin(rad)), c);
-        }
-    }
-    fb_circle(f, cx, cy, 3, c, 255);
-}
-static void icon_battery(fb_t *f, int x, int y, int s, uint32_t c) {
-    int w = s * 3 / 4, h = s / 2;
-    fb_rrect(f, x, y + s / 4, w, h, 3, c, 255);
-    fb_rrect(f, x + 2, y + s / 4 + 2, w - 4, h - 4, 2, RGB(30, 30, 42), 255);
-    fb_rrect(f, x + 4, y + s / 4 + 4, (w - 8) * 4 / 5, h - 8, 2, c, 255);
-    fb_rect(f, x + w + 1, y + s / 4 + h / 4, 3, h / 2, c);
-}
 static void draw_icon(fb_t *f, int app, int x, int y, int s) {
     switch (app) {
     case APP_TERM: icon_term(f, x, y, s, RGB(20, 20, 30), RGB(120, 255, 160)); break;
@@ -254,32 +271,60 @@ typedef struct {
     char names[300][128]; int isdir[300]; int n, sel, scroll;
 } files_t;
 
+static void term_push_line(term_t *t, const char *line) {
+    if (t->nlines == 600) {
+        memmove(t->lines, t->lines + 1, 599 * sizeof(t->lines[0]));
+        t->nlines = 599;
+    }
+    snprintf(t->lines[t->nlines++], sizeof(t->lines[0]), "%s", line);
+}
+/* Terminal texte borné : retour chariot, effacement de ligne, CSI de base.
+ * Pas encore un émulateur VT complet pour vim/top ou les écrans alternatifs. */
 static void term_parse(term_t *t) {
     t->nlines = 0;
-    char cur[220]; int cl = 0;
+    char cur[220] = {0}; int cursor = 0, length = 0;
+    int width = clampi(t->cols, 1, 219);
     for (int i = 0; i < t->rawlen; i++) {
-        char c = t->raw[i];
+        unsigned char c = t->raw[i];
+        if (c == 27) {
+            if (i + 1 >= t->rawlen) break;
+            if (t->raw[i+1] == '[') {
+                int j = i + 2;
+                while (j < t->rawlen && !((unsigned char)t->raw[j] >= 0x40 && (unsigned char)t->raw[j] <= 0x7e)) j++;
+                if (j == t->rawlen) break;
+                if (t->raw[j] == 'K') { length = cursor; cur[length] = 0; }
+                if (t->raw[j] == 'J' && i + 2 < j && t->raw[i+2] == '2') {
+                    t->nlines = 0; cursor = length = 0; cur[0] = 0;
+                }
+                i = j;
+            } else i++;
+            continue;
+        }
         if (c == '\n') {
-            cur[cl] = 0;
-            if (cl > 0 && cur[cl - 1] == '\r') cur[--cl] = 0;
-            if (t->nlines < 600) strcpy(t->lines[t->nlines++], cur);
-            cl = 0;
-        } else if (c == '\r') {
-            /* ignoré */
-        } else if (c == '\b' || c == 127) {
-            if (cl > 0) cl--;
-        } else if (c >= 32 && c < 127) {
-            if (cl < 219) cur[cl++] = c;
-        } else if (c == '\t') {
-            if (cl < 216) { cur[cl++] = ' '; cur[cl++] = ' '; cur[cl++] = ' '; cur[cl++] = ' '; }
+            cur[length] = 0; term_push_line(t, cur);
+            cursor = length = 0; cur[0] = 0;
+        } else if (c == '\r') cursor = 0;
+        else if (c == '\b' || c == 127) { if (cursor > 0) cursor--; }
+        else if (c >= 32 || c == '\t') {
+            int count = c == '\t' ? 4 - cursor % 4 : 1;
+            while (count--) {
+                if (cursor >= width) {
+                    cur[length] = 0; term_push_line(t, cur);
+                    cursor = length = 0; cur[0] = 0;
+                }
+                cur[cursor++] = c == '\t' ? ' ' : (char)c;
+                if (cursor > length) length = cursor;
+                cur[length] = 0;
+            }
         }
     }
-    cur[cl] = 0;
-    if (cl > 0 && t->nlines < 600) strcpy(t->lines[t->nlines++], cur);
+    cur[length] = 0;
+    term_push_line(t, cur);
 }
 static void term_spawn(term_t *t, int cols, int rows) {
     memset(t, 0, sizeof(*t));
     t->cols = cols; t->rows = rows;
+    t->master = -1;
     if (demo_mode) {
         const char *script =
             "Powscrate OS " POWSCRATE_VERSION " — shell\n"
@@ -302,10 +347,14 @@ static void term_spawn(term_t *t, int cols, int rows) {
     }
     int m = posix_openpt(O_RDWR | O_NOCTTY);
     if (m < 0) return;
-    grantpt(m); unlockpt(m);
+    if (grantpt(m) != 0 || unlockpt(m) != 0) { close(m); return; }
+    fcntl(m, F_SETFD, FD_CLOEXEC);
     char *slave = ptsname(m);
+    if (!slave) { close(m); return; }
     pid_t pid = fork();
+    if (pid < 0) { close(m); return; }
     if (pid == 0) {
+        signal(SIGCHLD, SIG_DFL);
         setsid();
         int s = open(slave, O_RDWR);
         if (s >= 0) {
@@ -327,13 +376,16 @@ static void term_poll(term_t *t) {
     char buf[4096];
     ssize_t r = read(t->master, buf, sizeof(buf));
     if (r > 0) {
+        needs_redraw = 1;
         if (t->rawlen + r < (int)sizeof(t->raw) - 1) {
             memcpy(t->raw + t->rawlen, buf, r);
             t->rawlen += r;
         } else {
-            memmove(t->raw, t->raw + r, sizeof(t->raw) - 1 - r);
-            memcpy(t->raw + sizeof(t->raw) - 1 - r, buf, r);
-            t->rawlen = sizeof(t->raw) - 1;
+            size_t keep = sizeof(t->raw) - 1 - (size_t)r;
+            if (keep > (size_t)t->rawlen) keep = t->rawlen;
+            memmove(t->raw, t->raw + t->rawlen - keep, keep);
+            memcpy(t->raw + keep, buf, r);
+            t->rawlen = keep + r;
         }
         t->raw[t->rawlen] = 0;
         term_parse(t);
@@ -350,7 +402,7 @@ static void files_refresh(files_t *fs) {
     struct dirent *e;
     while ((e = readdir(d)) && fs->n < 300) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        strncpy(fs->names[fs->n], e->d_name, 127);
+        snprintf(fs->names[fs->n], sizeof(fs->names[fs->n]), "%.127s", e->d_name);
         fs->isdir[fs->n] = (e->d_type == DT_DIR);
         fs->n++;
     }
@@ -370,7 +422,7 @@ static void files_refresh(files_t *fs) {
 }
 static void files_init(files_t *fs) {
     memset(fs, 0, sizeof(*fs));
-    strcpy(fs->path, "/");
+    snprintf(fs->path, sizeof(fs->path), "%s", getenv("HOME") ? getenv("HOME") : "/");
     files_refresh(fs);
 }
 
@@ -378,7 +430,7 @@ static void files_init(files_t *fs) {
 #define MAX_WIN 16
 typedef struct {
     int used, app, x, y, w, h, state; /* state: 0 normal, 1 max, 2 min */
-    int sx, sy, sw, sh, z, focused, anim;
+    int sx, sy, sw, sh, z, focused, anim, content_scroll;
     void *st;
     char title[64];
 } win_t;
@@ -435,8 +487,19 @@ static win_t *win_at(int x, int y) {
 static void draw_term(win_t *w, int cx, int cy, int cw, int ch) {
     term_t *t = w->st;
     fb_rect(&FB, cx, cy, cw, ch, RGB(16, 16, 24));
-    int lh = 18, rows = ch / lh;
-    int start = t->nlines - rows + t->scroll;
+    int lh = 18, rows = (ch - 12) / lh;
+    int cols = (cw - 20) / 8;
+    if (cols < 1) cols = 1;
+    if (rows < 1) rows = 1;
+    if (cols != t->cols || rows != t->rows) {
+        t->cols = cols; t->rows = rows;
+        if (t->master >= 0) {
+            struct winsize ws = {.ws_row = rows, .ws_col = cols};
+            ioctl(t->master, TIOCSWINSZ, &ws);
+        }
+        term_parse(t);
+    }
+    int start = t->nlines - rows - t->scroll;
     if (start < 0) start = 0;
     for (int i = 0; i < rows; i++) {
         int li = start + i;
@@ -519,6 +582,20 @@ static void draw_settings(win_t *w, int cx, int cy, int cw, int ch) {
     fb_rrect(&FB, cx + 24, y + 22, 52, 26, 13, S.anim ? T.accent : T.panel_hi, 255);
     fb_circle(&FB, cx + 24 + (S.anim ? 39 : 13), y + 35, 10, RGB(255, 255, 255), 255);
     fb_text(&FB, cx + 90, y + 28, S.anim ? "Activées" : "Désactivées", 1, T.text);
+    y += 70;
+    fb_text(&FB, cx + 24, y, "Vitesse du pointeur", 1, T.text_dim);
+    const char *speeds[] = {"Lente", "Normale", "Rapide"};
+    for (int i = 0; i < 3; i++) {
+        int bx = cx + 24 + i * 100;
+        fb_rrect(&FB, bx, y + 24, 90, 30, 7,
+                 S.pointer_speed == (i + 1) * 50 ? T.accent : T.panel_hi, 255);
+        fb_text_c(&FB, bx + 45, y + 30, speeds[i], 1, T.text);
+    }
+    fb_text(&FB, cx + 24, y + 76, "VirtualBox : Ctrl droite libère la souris.", 1, T.text_dim);
+    fb_text(&FB, cx + 24, y + 102,
+            settings_saved < 0 ? "Erreur : réglages non enregistrés." : "Réglages enregistrés automatiquement dans HOME.", 1, T.text_dim);
+    fb_text(&FB, cx + 24, y + 126,
+            getenv("POWSCRATE_PERSISTENT") ? "Disque de données persistant monté." : "Session live : perdus à l'arrêt sans disque de données.", 1, T.text_dim);
 }
 static void draw_about(win_t *w, int cx, int cy, int cw, int ch) {
     (void)w;
@@ -551,7 +628,8 @@ static void draw_about(win_t *w, int cx, int cy, int cw, int ch) {
     snprintf(buf, sizeof(buf), "RAM : %ld Mo", ram / 1024);
     fb_text_c(&FB, cx + cw / 2, cy + 276, buf, 1, T.text_dim);
     fb_text_c(&FB, cx + cw / 2, cy + 320, "Léger. Rapide. Beau.", 1, T.accent2);
-    fb_text_c(&FB, cx + cw / 2, cy + 344, "Prototype live — performances à mesurer.", 1, T.text_dim);
+    fb_text_c(&FB, cx + cw / 2, cy + 344, "VirtualBox : Ctrl droite libère souris et clavier.", 1, T.text_dim);
+    fb_text_c(&FB, cx + cw / 2, cy + 370, "Ctrl+T : terminal   Ctrl+, : réglages   F2 : widgets", 1, T.text_dim);
 }
 static void draw_app(win_t *w, int cx, int cy, int cw, int ch) {
     switch (w->app) {
@@ -572,10 +650,15 @@ static void draw_window(win_t *w) {
     /* cadre + fond */
     fb_rrect(&FB, x, y, ww, hh, WIN_R, w->focused ? T.accent : T.win_border, 255);
     fb_rrect(&FB, x + 1, y + 1, ww - 2, hh - 2, WIN_R - 1, T.win_bg, 255);
+    fb_clip_t outer_clip = fb_clip_save(&FB);
+    fb_clip_intersect(&FB, x + 1, y + 1, ww - 2, hh - 2);
     /* barre de titre */
     fb_rect(&FB, x + 1, y + 1, ww - 2, TITLE_H, w->focused ? T.titlebar : T.win_bg);
     draw_icon(&FB, w->app, x + 12, y + 8, 20);
-    fb_text(&FB, x + 42, y + 13, w->title, 1, T.text);
+    fb_clip_t title_clip = fb_clip_save(&FB);
+    fb_clip_intersect(&FB, x + 40, y, ww - 184, TITLE_H);
+    fb_text(&FB, x + 42, y + 10, w->title, 1, T.text);
+    fb_clip_restore(&FB, title_clip);
     /* boutons fenêtre (style Windows : — ▢ ✕) */
     int bw = 46;
     int bx = x + ww - 1 - bw * 3;
@@ -594,7 +677,28 @@ static void draw_window(win_t *w) {
         fb_put(&FB, cxb + 17 + i, y + 13 + i, T.text);
     }
     /* contenu */
-    draw_app(w, x + 1, y + TITLE_H + 1, ww - 2, hh - TITLE_H - 2);
+    if (w->app == APP_SETTINGS || w->app == APP_ABOUT) {
+        int limit = (w->app == APP_SETTINGS ? 660 : 420) - (hh - TITLE_H - 2);
+        w->content_scroll = clampi(w->content_scroll, 0, limit > 0 ? limit : 0);
+    }
+    fb_clip_intersect(&FB, x + 1, y + TITLE_H + 1, ww - 2, hh - TITLE_H - 2);
+    draw_app(w, x + 1, y + TITLE_H + 1 - w->content_scroll,
+             ww - 2, hh - TITLE_H - 2 + w->content_scroll);
+    if (w->app == APP_SETTINGS || w->app == APP_ABOUT) {
+        int total = w->app == APP_SETTINGS ? 660 : 420;
+        int view = hh - TITLE_H - 2;
+        if (total > view) {
+            int thumb = view * view / total;
+            int top = w->content_scroll * (view - thumb) / (total - view);
+            fb_rrect(&FB, x + ww - 7, y + TITLE_H + 1 + top, 4, thumb, 2, T.text_dim, 180);
+        }
+    }
+    if (w->state == 0) {
+        for (int line = 0; line < 3; line++) for (int dot = 0; dot <= line; dot++)
+            fb_circle(&FB, x + ww - 5 - line * 4 + dot * 4,
+                      y + hh - 5 - dot * 4, 1, T.text_dim, 180);
+    }
+    fb_clip_restore(&FB, outer_clip);
 
 }
 
@@ -643,8 +747,7 @@ static void draw_taskbar(void) {
     int rx = FB.w - 16;
     fb_text(&FB, rx - fb_text_w(tb, 1), y + 10, tb, 1, T.text);
     fb_text(&FB, rx - fb_text_w(db, 1), y + 28, db, 1, T.text_dim);
-    icon_wifi(&FB, rx - 110, y + 14, 24, T.text_dim);
-    icon_battery(&FB, rx - 80, y + 14, 24, T.text_dim);
+    fb_text(&FB, rx - 175, y + 19, "F1 : aide", 1, T.text_dim);
     taskbar_widgets_rect[0] = rx - 140; taskbar_widgets_rect[1] = y;
     taskbar_widgets_rect[2] = 140; taskbar_widgets_rect[3] = TASKBAR_H;
 }
@@ -796,15 +899,14 @@ static void draw_cursor(void) {
 static void render(void) {
     blit_wall();
     draw_desktop_icons();
-    /* fenêtres par z croissant */
-    for (int pass = 0; pass < 64; pass++) {
-        int z = pass + 1, found = 0;
-        for (int i = 0; i < MAX_WIN; i++)
-            if (wins[i].used && wins[i].z == z && wins[i].state != 2) {
-                draw_window(&wins[i]); found = 1;
-            }
-        if (!found && pass > ztop + 2) break;
+    /* Trier les fenêtres actives, sans limite arbitraire de 64 changements de focus. */
+    win_t *ordered[MAX_WIN]; int count = 0;
+    for (int i = 0; i < MAX_WIN; i++) if (wins[i].used && wins[i].state != 2) {
+        int j = count++;
+        while (j > 0 && ordered[j-1]->z > wins[i].z) { ordered[j] = ordered[j-1]; j--; }
+        ordered[j] = &wins[i];
     }
+    for (int i = 0; i < count; i++) draw_window(ordered[i]);
     if (widgets_open) draw_widgets();
     if (start_open) draw_start();
     draw_taskbar();
@@ -813,13 +915,38 @@ static void render(void) {
 }
 
 /* ---------------- Entrées : souris (/dev/input/mice) ---------------- */
+static int pointer_fd = -1;
+static int pointer_carry_x, pointer_carry_y;
+static void pointer_motion(int dx, int dy) {
+    pointer_carry_x += dx * S.pointer_speed;
+    pointer_carry_y += dy * S.pointer_speed;
+    mx = clampi(mx + pointer_carry_x / 100, 0, FB.w - 1);
+    my = clampi(my + pointer_carry_y / 100, 0, FB.h - 1);
+    pointer_carry_x %= 100; pointer_carry_y %= 100;
+}
 static int mice_fd = -1;
 static uint8_t mice_buf[128];
 static int mice_len = 0;
 static void mouse_poll(void) {
+    if (pointer_fd >= 0) {
+        struct input_event ev;
+        while (read(pointer_fd, &ev, sizeof(ev)) == sizeof(ev)) {
+            needs_redraw = 1;
+            if (ev.type == EV_REL) {
+                if (ev.code == REL_X) pointer_motion(ev.value, 0);
+                if (ev.code == REL_Y) pointer_motion(0, ev.value);
+                if (ev.code == REL_WHEEL) wheel_delta += ev.value;
+            } else if (ev.type == EV_KEY && ev.code == BTN_LEFT) {
+                if (ev.value && !mouse_down) mouse_click = 1;
+                mouse_down = ev.value != 0;
+            }
+        }
+        return;
+    }
     if (mice_fd < 0) return;
     ssize_t r = read(mice_fd, mice_buf + mice_len, sizeof(mice_buf) - mice_len);
     if (r <= 0) return;
+    needs_redraw = 1;
     mice_len += r;
     int i = 0;
     while (mice_len - i >= 3) {
@@ -832,8 +959,7 @@ static void mouse_poll(void) {
         if (dx & 0x100) dx -= 0x200;
         int dy = mice_buf[i + 2] + ((b0 & 0x20) ? 0x100 : 0);
         if (dy & 0x100) dy -= 0x200;
-        mx = clampi(mx + dx, 0, FB.w - 1);
-        my = clampi(my - dy, 0, FB.h - 1);
+        if (!(b0 & 0xc0)) pointer_motion(dx, -dy);
         int btn = b0 & 7;
         if (btn & 1) { if (!mouse_down) mouse_click = 1; mouse_down = 1; }
         else mouse_down = 0;
@@ -851,6 +977,7 @@ static void kbd_poll(void) {
     if (kbd_fd < 0) return;
     struct input_event ev;
     while (read(kbd_fd, &ev, sizeof(ev)) == sizeof(ev)) {
+        needs_redraw = 1;
         if (ev.type == EV_KEY) key_handle(ev.code, ev.value);
     }
 }
@@ -912,6 +1039,9 @@ static void key_handle(int code, int val) {
     if (val == 0) return;
     if (code == KEY_LEFTMETA) { start_open = !start_open; if (start_open) { start_anim = 0; search_buf[0] = 0; } return; }
     if (code == KEY_ESC) { start_open = 0; widgets_open = 0; return; }
+    if (ctrl_down && code == KEY_T) { win_open(APP_TERM); return; }
+    if (ctrl_down && code == KEY_COMMA) { win_open(APP_SETTINGS); return; }
+    if (code == KEY_F1) { win_open(APP_ABOUT); return; }
     if (code == KEY_F2) { widgets_open = !widgets_open; return; }
     if (start_open) {
         if (code == KEY_BACKSPACE) { int l = strlen(search_buf); if (l > 0) search_buf[l - 1] = 0; return; }
@@ -935,6 +1065,13 @@ static void key_handle(int code, int val) {
     /* fenêtre terminal focalisée ? */
     win_t *fw = NULL;
     for (int i = 0; i < MAX_WIN; i++) if (wins[i].used && wins[i].focused) fw = &wins[i];
+    if (fw && (fw->app == APP_SETTINGS || fw->app == APP_ABOUT) &&
+        (code == KEY_PAGEDOWN || code == KEY_PAGEUP)) {
+        int limit = (fw->app == APP_SETTINGS ? 660 : 420) - (fw->h - TITLE_H - 2);
+        fw->content_scroll = clampi(fw->content_scroll + (code == KEY_PAGEDOWN ? 120 : -120),
+                                   0, limit > 0 ? limit : 0);
+        return;
+    }
     if (fw && fw->app == APP_TERM) {
         term_t *t = fw->st;
         if (ctrl_down && code == KEY_C) { term_write(t, "\x03"); return; }
@@ -957,12 +1094,13 @@ static void key_handle(int code, int val) {
         if (code == KEY_ENTER && fs->sel >= 0 && fs->isdir[fs->sel]) {
             char np[600];
             snprintf(np, sizeof(np), "%s/%s", fs->path, fs->names[fs->sel]);
-            strncpy(fs->path, np, sizeof(fs->path) - 1);
+            if (strlen(np) >= sizeof(fs->path)) return;
+            strcpy(fs->path, np);
             files_refresh(fs);
         }
         if (code == KEY_BACKSPACE) {
             char *p = strrchr(fs->path, '/');
-            if (p && p != fs->path) *p = 0;
+            if (p) { if (p == fs->path) p[1] = 0; else *p = 0; }
             files_refresh(fs);
         }
     }
@@ -972,16 +1110,18 @@ static void key_handle(int code, int val) {
 static int drag_mode = 0; /* 1 = déplacer, 2 = redimensionner */
 static win_t *drag_win = NULL;
 static int drag_dx = 0, drag_dy = 0;
-static int last_click_t = 0, last_click_target = -1;
+static long long last_click_t;
+static int last_click_target = -1;
 
 static int in_rect(int x, int y, int *r) { return x >= r[0] && x < r[0] + r[2] && y >= r[1] && y < r[1] + r[3]; }
 
-static void app_click(win_t *w, int lx, int ly) {
+static void app_click_impl(win_t *w, int lx, int ly) {
+    ly += w->content_scroll;
     if (w->app == APP_FILES) {
         files_t *fs = w->st;
         if (lx >= 8 && lx < 98 && ly >= 5 && ly < 29) {
             char *p = strrchr(fs->path, '/');
-            if (p && p != fs->path) *p = 0;
+            if (p) { if (p == fs->path) p[1] = 0; else *p = 0; }
             files_refresh(fs);
             return;
         }
@@ -990,7 +1130,8 @@ static void app_click(win_t *w, int lx, int ly) {
             if (fs->sel == idx && fs->isdir[idx]) {
                 char np[600];
                 snprintf(np, sizeof(np), "%s/%s", fs->path, fs->names[idx]);
-                strncpy(fs->path, np, sizeof(fs->path) - 1);
+                if (strlen(np) >= sizeof(fs->path)) return;
+            strcpy(fs->path, np);
                 files_refresh(fs);
             } else fs->sel = idx;
         }
@@ -1013,13 +1154,26 @@ static void app_click(win_t *w, int lx, int ly) {
         }
         y += 92 + 22;
         if (lx >= 24 && lx < 76 && ly >= y && ly < y + 26) S.anim = !S.anim;
+        y += 48;
+        if (ly >= y + 24 && ly < y + 54 && lx >= 24 && lx < 314) {
+            int choice = (lx - 24) / 100;
+            if ((lx - 24) % 100 < 90) S.pointer_speed = (choice + 1) * 50;
+        }
     }
+}
+
+static void app_click(win_t *w, int lx, int ly) {
+    settings_t previous = S;
+    app_click_impl(w, lx, ly);
+    if (!demo_mode && memcmp(&previous, &S, sizeof(S))) settings_saved = settings_save() ? 1 : -1;
 }
 
 static void mouse_event(void) {
     if (!mouse_click) return;
     mouse_click = 0;
-    time_t now = time(NULL);
+    struct timespec click_time;
+    clock_gettime(CLOCK_MONOTONIC, &click_time);
+    long long now = (long long)click_time.tv_sec * 1000 + click_time.tv_nsec / 1000000;
     /* 1. menu Démarrer */
     if (start_open) {
         if (in_rect(mx, my, start_search_rect)) return;
@@ -1068,7 +1222,7 @@ static void mouse_event(void) {
     /* 4. icônes du bureau (double-clic = ouvrir) */
     for (int i = 0; i < APP_COUNT; i++) {
         if (in_rect(mx, my, desk_rects[i])) {
-            if (desk_sel == i && now - last_click_t <= 1 && last_click_target == i) {
+            if (desk_sel == i && now - last_click_t <= 400 && last_click_target == i) {
                 win_open(i); desk_sel = -1;
             } else desk_sel = i;
             last_click_t = now; last_click_target = i;
@@ -1084,29 +1238,37 @@ static void drag_update(void) {
         drag_win->x = clampi(mx - drag_dx, -drag_win->w + 80, FB.w - 80);
         drag_win->y = clampi(my - drag_dy, 0, FB.h - TASKBAR_H - 30);
     } else if (drag_mode == 2) {
-        drag_win->w = clampi(mx - drag_win->x, 320, FB.w - drag_win->x);
+        drag_win->w = clampi(mx - drag_win->x, drag_win->app == APP_SETTINGS ? 400 : 320, FB.w - drag_win->x);
         drag_win->h = clampi(my - drag_win->y, 220, FB.h - TASKBAR_H - drag_win->y);
     }
 }
 
 /* ---------------- Boucle principale ---------------- */
 static void open_inputs(void) {
-    mice_fd = open("/dev/input/mice", O_RDONLY | O_NONBLOCK);
-    for (int i = 0; i < 32 && kbd_fd < 0; i++) {
+    mice_fd = open("/dev/input/mice", O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    for (int i = 0; i < 32; i++) {
         char p[64]; snprintf(p, sizeof(p), "/dev/input/event%d", i);
-        int fd = open(p, O_RDONLY | O_NONBLOCK);
+        int fd = open(p, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
         if (fd < 0) continue;
         unsigned char keys[(KEY_MAX + 8) / 8] = {0};
-        if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keys)), keys) >= 0 &&
+        if (kbd_fd < 0 && ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keys)), keys) >= 0 &&
             (keys[KEY_A / 8] & (1 << (KEY_A % 8))) &&
             (keys[KEY_ENTER / 8] & (1 << (KEY_ENTER % 8)))) {
             kbd_fd = fd;
             ioctl(fd, EVIOCGRAB, 1);
-        } else close(fd);
+        } else {
+            unsigned char rel[(REL_MAX + 8) / 8] = {0};
+            if (pointer_fd < 0 && ioctl(fd, EVIOCGBIT(EV_REL, sizeof(rel)), rel) >= 0 &&
+                (rel[REL_X / 8] & (1 << (REL_X % 8))) &&
+                (rel[REL_Y / 8] & (1 << (REL_Y % 8)))) pointer_fd = fd;
+            else close(fd);
+        }
     }
+    mx = FB.w / 2; my = FB.h / 2;
 }
 static void do_power(int action) {
     if (demo_mode) { power_action = 0; return; }
+    sync();
     if (action == 1) reboot(RB_POWER_OFF);
     else if (action == 2) reboot(RB_AUTOBOOT);
     _exit(0);
@@ -1136,6 +1298,7 @@ int main(void) {
         if (!last_frame) { fb_close(&FB); fb_close(&VIDEO); return 1; }
         atexit(display_cleanup);
     }
+    if (!demo_mode) settings_load();
     theme_apply();
     wallpaper_render();
     if (!demo_mode) {
@@ -1164,7 +1327,8 @@ int main(void) {
     fprintf(stderr, "POWSCRATE: desktop ready %dx%d\n", FB.w, FB.h);
     fflush(stderr);
 
-    /* Boucle temps réel */
+    /* Ne pas recomposer un bureau inactif 30 fois par seconde. */
+    time_t last_refresh = 0;
     while (1) {
         mouse_poll();
         kbd_poll();
@@ -1174,7 +1338,7 @@ int main(void) {
         /* animations */
         for (int i = 0; i < MAX_WIN; i++)
             if (wins[i].used && wins[i].anim < 8) wins[i].anim++;
-        if (start_open && start_anim < 8) start_anim++;
+        if (start_open && start_anim < 8) { start_anim++; needs_redraw = 1; }
         /* terminal : lecture asynchrone */
         for (int i = 0; i < MAX_WIN; i++)
             if (wins[i].used && wins[i].app == APP_TERM) term_poll(wins[i].st);
@@ -1187,11 +1351,18 @@ int main(void) {
             } else if (w && w->app == APP_FILES) {
                 files_t *fs = w->st;
                 fs->scroll = clampi(fs->scroll + wheel_delta, 0, fs->n);
+            } else if (w && (w->app == APP_SETTINGS || w->app == APP_ABOUT)) {
+                int content_height = w->app == APP_SETTINGS ? 660 : 420;
+                int limit = content_height - (w->h - TITLE_H - 2);
+                w->content_scroll = clampi(w->content_scroll - wheel_delta * 32, 0, limit > 0 ? limit : 0);
             }
             wheel_delta = 0;
         }
-        render();
-        usleep(33000);
+        time_t refresh = time(NULL);
+        if (needs_redraw || refresh != last_refresh) {
+            render(); needs_redraw = 0; last_refresh = refresh;
+        }
+        usleep(16000);
     }
     return 0;
 }

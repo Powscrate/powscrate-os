@@ -1,5 +1,7 @@
 # Construire Powscrate et l'essayer sur Linux Mint / VirtualBox
 
+**Mise à jour :** voir [Étape 2](MILESTONE-2.md) pour le clipping des fenêtres, les réglages souris et la persistance facultative. Le guide ci-dessous décrit le démarrage live sans disque.
+
 ## Portée de la version
 
 Powscrate est actuellement un **prototype de système live Linux x86-64** : noyau Linux, initramfs BusyBox, init, bureau framebuffer C avec fenêtres, terminal PTY, fichiers et réglages. L'aperçu web n'est pas le système invité.

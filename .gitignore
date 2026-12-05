@@ -18,3 +18,6 @@ __pycache__/
 desktop/shot*.png
 
 desktop/font-data.h
+
+os/powscrate-data.raw
+os/powscrate-data.vdi

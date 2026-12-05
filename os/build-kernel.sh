@@ -18,7 +18,7 @@ make ARCH=x86_64 tinyconfig
 make ARCH=x86_64 olddefconfig
 # Les dépendances Kconfig peuvent sinon supprimer une option sans erreur.
 for option in 64BIT BINFMT_ELF BINFMT_SCRIPT BLK_DEV_INITRD RD_GZIP DEVTMPFS \
-    TTY UNIX98_PTYS INPUT_EVDEV KEYBOARD_ATKBD MOUSE_PS2 DRM_BOCHS DRM_FBDEV_EMULATION; do
+    TTY UNIX98_PTYS INPUT_EVDEV KEYBOARD_ATKBD MOUSE_PS2 DRM_BOCHS DRM_FBDEV_EMULATION EXT2_FS SCSI BLK_DEV_SD SATA_AHCI; do
     grep -qx "CONFIG_${option}=y" .config || {
         echo "Configuration requise absente : CONFIG_$option" >&2; exit 1;
     }

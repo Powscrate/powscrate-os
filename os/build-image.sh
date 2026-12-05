@@ -37,7 +37,7 @@ chmod +x rootfs-build/bin/busybox
 # Applets BusyBox nécessaires
 (cd rootfs-build/bin && for a in sh ls cat echo mount umount mkdir mknod ln cp \
     chmod ps dmesg reboot poweroff uname free df setsid sleep touch rm mv \
-    grep head tail wc clear hostname; do ln -sf busybox "$a"; done)
+    grep head tail wc clear hostname blkid sync du tee stat; do ln -sf busybox "$a"; done)
 
 echo ">> Création de l'initramfs..."
 if command -v cpio >/dev/null 2>&1; then

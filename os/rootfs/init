@@ -10,6 +10,39 @@ mkdir -p /dev/pts /dev/shm
 mount -t devpts devpts /dev/pts
 hostname powscrate
 
+# Persistance facultative : ne monter qu'un volume portant notre label exact.
+# Aucun formatage ni partitionnement n'est effectué au démarrage.
+mkdir -p /data
+for attempt in 1 2 3; do
+    for disk in /dev/sd? /dev/vd?; do
+        [ -b "$disk" ] || continue
+        if blkid "$disk" | grep -q 'LABEL="POWSCRATE_DATA"'; then
+            if mount -t ext2 -o nosuid,nodev "$disk" /data; then
+                mkdir -p /data/home
+                export HOME=/data/home
+                export POWSCRATE_PERSISTENT=1
+                echo "POWSCRATE: data volume mounted"
+                break
+            fi
+        fi
+    done
+    [ "${POWSCRATE_PERSISTENT:-0}" = 1 ] && break
+    sleep 1
+done
+mkdir -p "$HOME/Documents" "$HOME/Images"
+if [ ! -e "$HOME/Documents/Bienvenue.txt" ]; then
+    cat > "$HOME/Documents/Bienvenue.txt" <<'WELCOME'
+Bienvenue dans Powscrate OS (prototype).
+Terminal : Ctrl+T. Réglages : Ctrl+virgule. Aide : F1.
+VirtualBox : Ctrl droite libère souris et clavier.
+Sans disque de données, les fichiers et réglages sont perdus à l'arrêt.
+Le terminal utilise un vrai shell BusyBox : ls, cat, mkdir, echo, uname, free.
+Exemple : echo Bonjour > ~/Documents/test.txt
+Ce système n'est pas encore sécurisé pour un usage quotidien.
+WELCOME
+fi
+cd "$HOME" || cd /
+
 echo "Powscrate OS — prototype Flux"
 # Le pilote graphique peut apparaître après le lancement d'init.
 tries=0

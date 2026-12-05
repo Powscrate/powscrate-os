@@ -1,6 +1,6 @@
 /* Powscrate OS — fb.h
  * Mini-bibliothèque graphique pour framebuffer Linux (/dev/fb0).
- * Zéro dépendance externe : uniquement la libc.
+ * Rendu logiciel : libc, libm et rastériseur TrueType embarqué.
  * Supporte aussi un mode "capture" (buffer en RAM + export PPM),
  * utilisé pour tester le bureau sans écran.
  */
@@ -59,6 +59,7 @@ typedef struct {
     int stride;             /* octets par ligne */
     int capture;            /* 1 = mode RAM */
     size_t maplen;
+    int clipped, clip_x0, clip_y0, clip_x1, clip_y1;
 } fb_t;
 
 static int fb_open(fb_t *fb, const char *path, int cap_w, int cap_h) {
@@ -106,8 +107,30 @@ static void fb_close(fb_t *fb) {
     fb->base = NULL;
 }
 
+typedef struct { int enabled, x0, y0, x1, y1; } fb_clip_t;
+static fb_clip_t fb_clip_save(fb_t *fb) {
+    return (fb_clip_t){fb->clipped, fb->clip_x0, fb->clip_y0, fb->clip_x1, fb->clip_y1};
+}
+static void fb_clip_restore(fb_t *fb, fb_clip_t clip) {
+    fb->clipped = clip.enabled; fb->clip_x0 = clip.x0; fb->clip_y0 = clip.y0;
+    fb->clip_x1 = clip.x1; fb->clip_y1 = clip.y1;
+}
+static void fb_clip_intersect(fb_t *fb, int x, int y, int w, int h) {
+    int x1 = x + (w > 0 ? w : 0), y1 = y + (h > 0 ? h : 0);
+    if (fb->clipped) {
+        x = x > fb->clip_x0 ? x : fb->clip_x0;
+        y = y > fb->clip_y0 ? y : fb->clip_y0;
+        x1 = x1 < fb->clip_x1 ? x1 : fb->clip_x1;
+        y1 = y1 < fb->clip_y1 ? y1 : fb->clip_y1;
+    }
+    fb->clipped = 1; fb->clip_x0 = x; fb->clip_y0 = y;
+    fb->clip_x1 = x1; fb->clip_y1 = y1;
+}
+
 static inline void fb_put(fb_t *fb, int x, int y, uint32_t c) {
     if (x < 0 || y < 0 || x >= fb->w || y >= fb->h) return;
+    if (fb->clipped && (x < fb->clip_x0 || y < fb->clip_y0 ||
+        x >= fb->clip_x1 || y >= fb->clip_y1)) return;
     uint8_t *p = fb->base + (size_t)y * fb->stride + (size_t)x * (fb->bpp / 8);
     if (fb->bpp == 32) {
         p[0] = B_(c); p[1] = G_(c); p[2] = R_(c); p[3] = 0;
@@ -304,17 +327,6 @@ static int fb_dump_ppm(fb_t *fb, const char *path) {
         }
     fclose(f);
     return 0;
-}
-
-/* Copie une zone d'un buffer source (fond d'écran) vers le fb :
- * sert à restaurer les coins arrondis des fenêtres. */
-static void fb_patch(fb_t *fb, uint32_t *src, int sw, int x, int y, int w, int h) {
-    for (int yy = 0; yy < h; yy++)
-        for (int xx = 0; xx < w; xx++) {
-            int sx = x + xx, sy = y + yy;
-            if (sx < 0 || sy < 0 || sx >= sw) continue;
-            fb_put(fb, sx, sy, src[(size_t)sy * sw + sx]);
-        }
 }
 
 #endif /* POWSCRATE_FB_H */
