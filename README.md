@@ -95,3 +95,9 @@ Le workflow `.github/workflows/build-os.yml` installe les outils, construit noya
 - Démarrage QEMU et construction ISO : non exécutés, dépendances absentes.
 
 Les fonds d’écran artistiques viendront après la validation de cette base.
+
+## Typographie native
+
+Le bureau C utilise désormais une police TrueType embarquée (Atkinson Hyperlegible, licence OFL) avec anticrénelage via stb_truetype, et non des glyphes bitmap 8×8 agrandis. Les libellés utilisent des métriques proportionnelles ; le terminal conserve des cellules fixes. Les cercles et coins arrondis sont également anticrénelés. Les composants et leurs licences sont décrits dans `desktop/THIRD_PARTY.md`.
+
+`make test` vérifie la couverture alpha du texte, les accents, les métriques et l'absence de double mélange des panneaux translucides, en plus de la présentation hors écran. Ces contrôles ne garantissent pas les performances dans VirtualBox, le rendu HiDPI ou la qualité d'un bureau final. La bibliothèque de composants et les icônes restent à améliorer.

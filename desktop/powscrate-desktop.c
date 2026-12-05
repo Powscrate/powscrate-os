@@ -435,7 +435,7 @@ static win_t *win_at(int x, int y) {
 static void draw_term(win_t *w, int cx, int cy, int cw, int ch) {
     term_t *t = w->st;
     fb_rect(&FB, cx, cy, cw, ch, RGB(16, 16, 24));
-    int lh = 11, rows = ch / lh;
+    int lh = 18, rows = ch / lh;
     int start = t->nlines - rows + t->scroll;
     if (start < 0) start = 0;
     for (int i = 0; i < rows; i++) {
@@ -444,7 +444,7 @@ static void draw_term(win_t *w, int cx, int cy, int cw, int ch) {
         uint32_t col = RGB(220, 225, 235);
         const char *s = t->lines[li];
         if (strstr(s, "powscrate@os")) col = RGB(120, 200, 255);
-        fb_text(&FB, cx + 10, cy + 6 + i * lh, s, 1, col);
+        fb_text_mono(&FB, cx + 10, cy + 6 + i * lh, s, col);
     }
     /* curseur bloc */
     if (t->nlines > 0 && t->scroll == 0) {
@@ -565,13 +565,7 @@ static void draw_app(win_t *w, int cx, int cy, int cw, int ch) {
 /* ---------------- Dessin d'une fenêtre ---------------- */
 static void draw_window(win_t *w) {
     int x = w->x, y = w->y, ww = w->w, hh = w->h;
-    if (S.anim && w->anim < 8) {
-        int p = w->anim; /* 0..8 : croissance */
-        int nw = ww * (40 + 60 * p / 8) / 100;
-        int nh = hh * (40 + 60 * p / 8) / 100;
-        x = w->x + (ww - nw) / 2; y = w->y + (hh - nh) / 2;
-        ww = nw; hh = nh;
-    }
+    /* Pas de mise à l'échelle tant que le contenu n'a pas de clipping dédié. */
     /* ombre */
     fb_rrect(&FB, x + 5, y + 12, ww, hh, WIN_R, RGB(0, 0, 0), 70);
     fb_rrect(&FB, x + 2, y + 6, ww, hh, WIN_R, RGB(0, 0, 0), 50);
@@ -601,11 +595,7 @@ static void draw_window(win_t *w) {
     }
     /* contenu */
     draw_app(w, x + 1, y + TITLE_H + 1, ww - 2, hh - TITLE_H - 2);
-    /* restauration des coins arrondis depuis le fond d'écran */
-    fb_patch(&FB, wall, FB.w, x, y, WIN_R, WIN_R);
-    fb_patch(&FB, wall, FB.w, x + ww - WIN_R, y, WIN_R, WIN_R);
-    fb_patch(&FB, wall, FB.w, x, y + hh - WIN_R, WIN_R, WIN_R);
-    fb_patch(&FB, wall, FB.w, x + ww - WIN_R, y + hh - WIN_R, WIN_R, WIN_R);
+
 }
 
 /* ---------------- Barre des tâches ---------------- */

@@ -34,6 +34,22 @@ int main(void) {
         VIDEO.base = NULL;
         fb_close(&FB);
     }
+    assert(fb_open(&FB, NULL, 320, 64) == 0);
+    fb_text(&FB, 4, 4, "Été — Powscrate", 1, RGB(255, 255, 255));
+    int coverage_pixels = 0;
+    for (int y = 0; y < FB.h; y++) for (int x = 0; x < FB.w; x++) {
+        int value = R_(fb_get(&FB, x, y));
+        if (value > 0 && value < 255) coverage_pixels++;
+    }
+    assert(coverage_pixels > 30); /* Vraie couverture anticrénelée. */
+    assert(fb_text_w("WWW", 1) > fb_text_w("iii", 1));
+    fb_glyph_t *accent = font_glyph(0x00e9, 0);
+    assert(accent && accent->mask && accent->h > 0);
+    fb_rect(&FB, 0, 0, FB.w, FB.h, 0);
+    fb_rrect(&FB, 0, 0, 40, 30, 8, RGB(255, 255, 255), 128);
+    assert(R_(fb_get(&FB, 10, 5)) == 128); /* Pas de double mélange. */
+    fb_close(&FB);
+    puts("OK : police vectorielle, accents, métriques proportionnelles et transparence uniforme.");
     puts("OK : rendu hors écran, présentation 16/24/32 bits, lignes inchangées et padding.");
     return 0;
 }

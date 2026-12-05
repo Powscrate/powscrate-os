@@ -20,7 +20,13 @@
 #include <sys/ioctl.h>
 #include <linux/fb.h>
 
-#include "font8x8_basic.h"
+#define STB_TRUETYPE_IMPLEMENTATION
+#define STBTT_STATIC
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wunused-function"
+#include "vendor/stb_truetype.h"
+#pragma GCC diagnostic pop
+#include "font-data.h"
 
 /* ---------- Couleurs : format interne 0xRRGGBB ---------- */
 #define RGB(r, g, b) (((uint32_t)((r) & 255) << 16) | ((uint32_t)((g) & 255) << 8) | (uint32_t)((b) & 255))
@@ -145,38 +151,32 @@ static void fb_rect_alpha(fb_t *fb, int x, int y, int w, int h, uint32_t c, int 
 static void fb_circle(fb_t *fb, int cx, int cy, int r, uint32_t c, int alpha) {
     if (r <= 0) return;
     for (int dy = -r; dy <= r; dy++) {
-        int dx = (int)sqrt((double)(r * r - dy * dy));
-        int y = cy + dy;
-        if (alpha >= 255) {
-            for (int x = cx - dx; x <= cx + dx; x++) fb_put(fb, x, y, c);
-        } else {
-            for (int x = cx - dx; x <= cx + dx; x++)
-                if (x >= 0 && y >= 0 && x < fb->w && y < fb->h)
-                    fb_put(fb, x, y, blend(c, fb_get(fb, x, y), alpha));
+        for (int dx = -r; dx <= r; dx++) {
+            float coverage = r + 0.5f - sqrtf((float)dx * dx + (float)dy * dy);
+            int a = (int)(clampi((int)(coverage * 255), 0, 255) * alpha / 255);
+            if (a) fb_put(fb, cx + dx, cy + dy, blend(c, fb_get(fb, cx + dx, cy + dy), a));
         }
     }
 }
-/* Rectangle aux coins arrondis (style Windows 11) */
+/* Coins anticrénelés ; chaque pixel est mélangé une seule fois, même translucide. */
 static void fb_rrect(fb_t *fb, int x, int y, int w, int h, int r, uint32_t c, int alpha) {
     if (w <= 0 || h <= 0) return;
-    if (r < 0) r = 0;
-    if (r * 2 > w) r = w / 2;
-    if (r * 2 > h) r = h / 2;
-    if (r == 0) { fb_rect_alpha(fb, x, y, w, h, c, alpha); return; }
-    if (alpha >= 255) {
-        fb_rect(fb, x + r, y, w - 2 * r, h, c);
-        fb_rect(fb, x, y + r, w, h - 2 * r, c);
-        fb_circle(fb, x + r, y + r, r, c, 255);
-        fb_circle(fb, x + w - r - 1, y + r, r, c, 255);
-        fb_circle(fb, x + r, y + h - r - 1, r, c, 255);
-        fb_circle(fb, x + w - r - 1, y + h - r - 1, r, c, 255);
-    } else {
-        fb_rect_alpha(fb, x + r, y, w - 2 * r, h, c, alpha);
-        fb_rect_alpha(fb, x, y + r, w, h - 2 * r, c, alpha);
-        fb_circle(fb, x + r, y + r, r, c, alpha);
-        fb_circle(fb, x + w - r - 1, y + r, r, c, alpha);
-        fb_circle(fb, x + r, y + h - r - 1, r, c, alpha);
-        fb_circle(fb, x + w - r - 1, y + h - r - 1, r, c, alpha);
+    r = clampi(r, 0, (w < h ? w : h) / 2);
+    if (!r) { fb_rect_alpha(fb, x, y, w, h, c, alpha); return; }
+    fb_rect_alpha(fb, x, y + r, w, h - 2*r, c, alpha);
+    for (int dy = 0; dy < r; dy++) {
+        fb_rect_alpha(fb, x + r, y + dy, w - 2*r, 1, c, alpha);
+        fb_rect_alpha(fb, x + r, y + h - 1 - dy, w - 2*r, 1, c, alpha);
+        for (int dx = 0; dx < r; dx++) {
+            float qx = r - dx - 0.5f, qy = r - dy - 0.5f;
+            float coverage = r + 0.5f - sqrtf(qx*qx + qy*qy);
+            int a = clampi((int)(coverage * 255), 0, 255) * alpha / 255;
+            if (!a) continue;
+            int xx[2] = {x + dx, x + w - 1 - dx};
+            int yy[2] = {y + dy, y + h - 1 - dy};
+            for (int i = 0; i < 2; i++) for (int j = 0; j < 2; j++)
+                fb_put(fb, xx[i], yy[j], blend(c, fb_get(fb, xx[i], yy[j]), a));
+        }
     }
 }
 static void fb_grad_v(fb_t *fb, int x, int y, int w, int h, uint32_t top, uint32_t bot) {
@@ -211,72 +211,82 @@ static int utf8_decode(const char *s, uint32_t *cp) {
     }
     return 0;
 }
-/* Translitération : caractères accentués -> ASCII (0x100 = symbole degré) */
-static uint32_t cp_ascii(uint32_t cp) {
-    switch (cp) {
-    case 0x00C0: case 0x00C2: case 0x00C4: case 0x00C6: return 'A';
-    case 0x00C7: return 'C';
-    case 0x00C9: case 0x00CA: case 0x00CB: case 0x00CC: return 'E';
-    case 0x00CE: case 0x00CF: return 'I';
-    case 0x00D1: return 'N';
-    case 0x00D4: case 0x00D6: case 0x00D8: return 'O';
-    case 0x00D9: case 0x00DB: case 0x00DC: return 'U';
-    case 0x00DD: return 'Y';
-    case 0x00DF: return 's';
-    case 0x00E0: case 0x00E2: case 0x00E4: case 0x00E6: return 'a';
-    case 0x00E7: return 'c';
-    case 0x00E8: case 0x00E9: case 0x00EA: case 0x00EB: return 'e';
-    case 0x00EC: case 0x00EE: case 0x00EF: return 'i';
-    case 0x00F1: return 'n';
-    case 0x00F2: case 0x00F3: case 0x00F4: case 0x00F6: case 0x00F8: return 'o';
-    case 0x00F9: case 0x00FA: case 0x00FB: case 0x00FC: return 'u';
-    case 0x00FD: case 0x00FF: return 'y';
-    case 0x00D7: return 'x';
-    case 0x00AB: case 0x00BB: return '"';
-    case 0x00B0: return 0x100; /* degré */
-    case 0x2013: case 0x2014: return '-';
-    case 0x2018: case 0x2019: return '\'';
-    case 0x201C: case 0x201D: return '"';
-    case 0x2026: return '.';
-    default: return cp < 128 ? cp : 0;
+/* Glyphes vectoriels anticrénelés, rasterisés une fois puis conservés en cache.
+ * Police embarquée : aucun accès disque et aucun serveur de polices requis. */
+typedef struct {
+    unsigned char *mask;
+    int w, h, xoff, yoff, advance, ready;
+} fb_glyph_t;
+static stbtt_fontinfo ui_font;
+static int font_ready;
+static fb_glyph_t glyph_cache[4][384];
+static const float font_sizes[4] = {16, 26, 36, 15};
+
+static uint32_t font_codepoint(uint32_t cp) {
+    if (cp == 0x2018 || cp == 0x2019) return '\'';
+    if (cp == 0x2013 || cp == 0x2014) return '-';
+    if (cp == 0x201c || cp == 0x201d) return '"';
+    return cp >= 32 && cp < 384 ? cp : '?';
+}
+static fb_glyph_t *font_glyph(uint32_t cp, int size) {
+    if (!font_ready) {
+        if (!stbtt_InitFont(&ui_font, powscrate_font_data,
+                           stbtt_GetFontOffsetForIndex(powscrate_font_data, 0))) return NULL;
+        font_ready = 1;
     }
+    cp = font_codepoint(cp);
+    fb_glyph_t *g = &glyph_cache[size][cp];
+    if (!g->ready) {
+        float factor = stbtt_ScaleForPixelHeight(&ui_font, font_sizes[size]);
+        int advance, bearing;
+        stbtt_GetCodepointHMetrics(&ui_font, cp, &advance, &bearing);
+        g->advance = (int)lroundf(advance * factor);
+        g->mask = stbtt_GetCodepointBitmap(&ui_font, 0, factor, cp,
+                                           &g->w, &g->h, &g->xoff, &g->yoff);
+        g->ready = 1;
+    }
+    return g;
 }
 static int fb_text_w(const char *s, int scale) {
-    int n = 0;
+    int width = 0, size = clampi(scale, 1, 3) - 1;
     while (s && *s) {
         uint32_t cp; int len = utf8_decode(s, &cp);
-        if (len <= 0) { s++; continue; }
-        n++; s += len;
-    }
-    return n * 8 * scale;
-}
-static void fb_text(fb_t *fb, int x, int y, const char *s, int scale, uint32_t c) {
-    if (!s) return;
-    int cx = x;
-    while (*s) {
-        uint32_t cp; int len = utf8_decode(s, &cp);
-        if (len <= 0) { s++; continue; }
-        uint32_t a = cp_ascii(cp);
-        if (a == 0x100) {
-            /* symbole degré : petit cercle en haut */
-            int r = 3 * scale;
-            for (int dy = -r; dy <= r; dy++)
-                for (int dx = -r; dx <= r; dx++)
-                    if (dx * dx + dy * dy <= r * r && dx * dx + dy * dy > (r - scale) * (r - scale))
-                        fb_rect(fb, cx + 4 * scale + dx, y + 2 * scale + dy, scale, scale, c);
-        } else if (a >= 32 && a < 128) {
-            const uint8_t *g = (const uint8_t *)font8x8_basic[a];
-            for (int row = 0; row < 8; row++) {
-                uint8_t bits = g[row];
-                for (int col = 0; col < 8; col++) {
-                    if (bits & (1 << col))
-                        fb_rect(fb, cx + col * scale, y + row * scale, scale, scale, c);
-                }
-            }
-        }
-        cx += 8 * scale;
+        if (len <= 0) { cp = '?'; len = 1; }
+        fb_glyph_t *g = font_glyph(cp, size);
+        if (g) width += g->advance;
         s += len;
     }
+    return width;
+}
+static void fb_text_impl(fb_t *fb, int x, int y, const char *s, int size,
+                         uint32_t c, int mono) {
+    if (!s) return;
+    int ascent, descent, gap;
+    if (!font_glyph(' ', size)) return;
+    stbtt_GetFontVMetrics(&ui_font, &ascent, &descent, &gap);
+    int baseline = y + (int)lroundf(ascent * stbtt_ScaleForPixelHeight(&ui_font, font_sizes[size]));
+    while (*s) {
+        uint32_t cp; int len = utf8_decode(s, &cp);
+        if (len <= 0) { cp = '?'; len = 1; }
+        fb_glyph_t *g = font_glyph(cp, size);
+        if (!g) return;
+        for (int row = 0; g->mask && row < g->h; row++) {
+            for (int col = 0; col < g->w; col++) {
+                int dx = x + g->xoff + col, dy = baseline + g->yoff + row;
+                if (mono && (dx < x || dx >= x + 8)) continue;
+                int alpha = g->mask[row * g->w + col];
+                if (alpha) fb_put(fb, dx, dy, blend(c, fb_get(fb, dx, dy), alpha));
+            }
+        }
+        x += mono ? 8 : g->advance;
+        s += len;
+    }
+}
+static void fb_text(fb_t *fb, int x, int y, const char *s, int scale, uint32_t c) {
+    fb_text_impl(fb, x, y, s, clampi(scale, 1, 3) - 1, c, 0);
+}
+static void fb_text_mono(fb_t *fb, int x, int y, const char *s, uint32_t c) {
+    fb_text_impl(fb, x, y, s, 3, c, 1);
 }
 static void fb_text_c(fb_t *fb, int cx, int y, const char *s, int scale, uint32_t c) {
     fb_text(fb, cx - fb_text_w(s, scale) / 2, y, s, scale, c);

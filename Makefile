@@ -20,6 +20,7 @@ iso:
 	./os/build-iso.sh
 
 test:
+	$(MAKE) -C desktop font-data.h
 	$(CC) -O1 -g -fsanitize=address,undefined -o /tmp/powscrate-test-presentation tests/test-presentation.c -lm
 	/tmp/powscrate-test-presentation
 
@@ -27,6 +28,7 @@ check:
 	python3 tools/check-image.py
 
 boot-test:
+	$(MAKE) -C desktop font-data.h
 	python3 tools/boot-test.py
 
 run:

@@ -16,3 +16,5 @@ __pycache__/
 /downloads/
 
 desktop/shot*.png
+
+desktop/font-data.h
