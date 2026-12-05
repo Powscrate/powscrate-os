@@ -1,0 +1,9 @@
+# Powscrate OS — /etc/profile
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export HOME=/root
+export TERM=linux
+export PS1='powscrate@os:\w\$ '
+alias ll='ls -l'
+alias la='ls -la'
+alias ..='cd ..'
+alias cls='clear'

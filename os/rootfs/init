@@ -1,0 +1,31 @@
+#!/bin/sh
+# PID 1 reste vivant si le bureau ou le shell se termine.
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export HOME=/root
+export TERM=linux
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev
+mkdir -p /dev/pts /dev/shm
+mount -t devpts devpts /dev/pts
+hostname powscrate
+
+echo "Powscrate OS — prototype Flux"
+# Le pilote graphique peut apparaître après le lancement d'init.
+tries=0
+while [ ! -e /dev/fb0 ] && [ "$tries" -lt 5 ]; do
+    sleep 1
+    tries=$((tries + 1))
+done
+while :; do
+    if [ -e /dev/fb0 ] && [ -x /usr/bin/powscrate-desktop ]; then
+        echo "POWSCRATE: starting desktop"
+        /usr/bin/powscrate-desktop
+        echo "POWSCRATE: desktop exited ($?)"
+    else
+        echo "POWSCRATE: framebuffer absent — recovery shell"
+    fi
+    echo "Quittez le shell pour réessayer le bureau."
+    setsid sh -l -i
+    sleep 1
+done

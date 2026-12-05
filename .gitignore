@@ -1,0 +1,18 @@
+# Artefacts de build
+desktop/powscrate-desktop
+desktop/*.ppm
+os/bzImage
+os/initramfs.cpio.gz
+os/rootfs-build/
+os/linux/
+*.o
+os/iso-root/
+os/powscrate-os.iso
+os/test-results/
+
+__pycache__/
+*.pyc
+
+/downloads/
+
+desktop/shot*.png

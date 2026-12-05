@@ -1,0 +1,36 @@
+# Powscrate OS — commandes principales
+.PHONY: all desktop demo kernel image run web clean iso check boot-test
+
+all: desktop
+
+desktop:
+	$(MAKE) -C desktop
+
+demo: desktop
+	POWSCRATE_DEMO=1 POWSCRATE_SHOT=/tmp/shot desktop/powscrate-desktop
+	python3 tools/ppm2png.py /tmp/shot
+
+kernel:
+	./os/build-kernel.sh
+
+image:
+	./os/build-image.sh
+
+iso:
+	./os/build-iso.sh
+
+check:
+	python3 tools/check-image.py
+
+boot-test:
+	python3 tools/boot-test.py
+
+run:
+	./os/run-qemu.sh
+
+web:
+	python3 -m http.server 8000 --bind 0.0.0.0 -d web
+
+clean:
+	$(MAKE) -C desktop clean
+	rm -rf os/rootfs-build os/initramfs.cpio.gz os/bzImage desktop/*.ppm os/iso-root os/powscrate-os.iso os/test-results

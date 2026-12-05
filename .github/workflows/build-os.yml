@@ -1,0 +1,51 @@
+name: Build and boot Powscrate OS
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - 'desktop/**'
+      - 'os/**'
+      - 'tools/**'
+      - '.github/workflows/build-os.yml'
+  pull_request:
+    paths:
+      - 'desktop/**'
+      - 'os/**'
+      - 'tools/**'
+      - '.github/workflows/build-os.yml'
+permissions:
+  contents: read
+jobs:
+  live-system:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install build and emulation tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential flex bison bc libssl-dev libelf-dev busybox-static cpio gzip qemu-system-x86 grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools
+      - name: Build kernel, initramfs and live ISO
+        run: make kernel image iso
+      - name: Check initramfs
+        run: python3 tools/check-image.py
+      - name: Boot kernel directly
+        run: python3 tools/boot-test.py --timeout 180
+      - name: Boot live ISO through GRUB
+        run: python3 tools/boot-test.py --iso --timeout 180
+      - name: Upload boot logs and screenshots
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: powscrate-boot-evidence
+          path: os/test-results/
+          if-no-files-found: ignore
+      - name: Upload tested live system
+        uses: actions/upload-artifact@v4
+        with:
+          name: powscrate-live-x86_64
+          path: |
+            os/powscrate-os.iso
+            os/bzImage
+            os/initramfs.cpio.gz
+          retention-days: 14
