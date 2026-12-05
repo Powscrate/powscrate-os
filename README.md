@@ -2,6 +2,8 @@
 
 **Statut : prototype live, pas une distribution complète.**
 
+➡️ [Étape 3 : Notes, Système, nouveau curseur, plein écran et reconstruction](docs/MILESTONE-3.md)
+
 ➡️ [Étape 2 : fenêtres, souris, terminal et disque de données](docs/MILESTONE-2.md)
 
 ➡️ [Guide Linux Mint et VirtualBox](docs/VIRTUALBOX.md) — dépendances, compilation de l’ISO et réglages de la VM.
@@ -108,3 +110,8 @@ Le bureau C utilise désormais une police TrueType embarquée (Atkinson Hyperleg
 ## État après retours VirtualBox
 
 L'utilisateur a confirmé le démarrage de l'ISO et la disparition des flashs après le correctif hors écran. Cela ne valide pas automatiquement les changements ultérieurs. Le [guide étape 2](docs/MILESTONE-2.md) distingue les améliorations testées localement (clipping, PTY, réglages, entrée souris) du chemin expérimental de persistance SATA, non encore testé dans une VM. `make test` exécute ces tests natifs avec sanitizers.
+
+
+## Outils natifs (étape 3)
+
+Le bureau inclut Notes (édition et sauvegarde de vrais fichiers, avec protection contre les pertes), un panneau Système fondé sur `/proc`, la création de dossiers/documents dans Fichiers, AZERTY/QWERTY et le curseur vectoriel Flux Prism. `make live` reconstruit et contrôle l'image puis fabrique l'ISO avec le noyau existant. Le menu GRUB demande par défaut un mode compact 800×600 ; les choix 1024×768 et 1280×720 restent disponibles. Voir [le guide complet](docs/MILESTONE-3.md) pour les raccourcis VirtualBox, les tests exécutés et les limites connues. Pas de redimensionnement automatique invité promis.

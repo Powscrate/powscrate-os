@@ -22,6 +22,9 @@
 #include <sys/reboot.h>
 #include <linux/kd.h>
 #include <sys/stat.h>
+#include "editor.h"
+#include "cursor.h"
+#include "monitor.h"
 
 #define POWSCRATE_VERSION "1.0.0"
 #define TASKBAR_H 52
@@ -48,9 +51,10 @@ typedef struct {
     int wall;       /* variante de fond d'écran */
     int anim;       /* animations activées */
     int pointer_speed; /* pourcentage : 50..200 */
+    int keyboard_fr; /* AZERTY français de base, sans touches mortes / AltGr */
 } settings_t;
 
-static settings_t S = { 1, 0, 0, 1, 100 };
+static settings_t S = { 1, 0, 0, 1, 100, 0 };
 static int settings_saved;
 static char settings_path[1024];
 static void settings_load(void) {
@@ -60,9 +64,10 @@ static void settings_load(void) {
     }
     FILE *f = fopen(settings_path, "r");
     if (!f) return;
-    settings_t value;
-    if (fscanf(f, "POWSCRATE1 %d %d %d %d %d", &value.dark, &value.accent, &value.wall,
-               &value.anim, &value.pointer_speed) == 5 &&
+    settings_t value = {0};
+    int fields = fscanf(f, "POWSCRATE1 %d %d %d %d %d %d", &value.dark, &value.accent, &value.wall,
+               &value.anim, &value.pointer_speed, &value.keyboard_fr);
+    if (fields >= 5 && (value.keyboard_fr == 0 || value.keyboard_fr == 1) &&
         (value.dark == 0 || value.dark == 1) && value.accent >= 0 && value.accent < 4 &&
         value.wall >= 0 && value.wall < 3 && (value.anim == 0 || value.anim == 1) &&
         value.pointer_speed >= 50 && value.pointer_speed <= 200) S = value;
@@ -76,7 +81,7 @@ static int settings_save(void) {
     snprintf(tmp, sizeof(tmp), "%s.tmp", settings_path);
     FILE *f = fopen(tmp, "w");
     if (!f) return 0;
-    int ok = fprintf(f, "POWSCRATE1 %d %d %d %d %d\n", S.dark, S.accent, S.wall, S.anim, S.pointer_speed) > 0;
+    int ok = fprintf(f, "POWSCRATE1 %d %d %d %d %d %d\n", S.dark, S.accent, S.wall, S.anim, S.pointer_speed, S.keyboard_fr) > 0;
     if (fflush(f) != 0 || fsync(fileno(f)) != 0) ok = 0;
     if (fclose(f) != 0) ok = 0;
     if (ok && rename(tmp, settings_path) == 0) return 1;
@@ -145,7 +150,7 @@ static int demo_mode = 0;
 static int mx = 0, my = 0;         /* position souris */
 static int mouse_down = 0, mouse_click = 0;
 static int wheel_delta = 0;
-static int shift_down = 0, ctrl_down = 0;
+static int shift_down = 0, ctrl_down = 0, alt_down = 0;
 
 static int start_open = 0, start_anim = 0;
 static char search_buf[128] = "";
@@ -191,8 +196,8 @@ static void blit_wall(void) {
 }
 
 /* ---------------- Applications ---------------- */
-enum { APP_TERM = 0, APP_FILES = 1, APP_SETTINGS = 2, APP_ABOUT = 3, APP_COUNT = 4 };
-static const char *APP_NAMES[APP_COUNT] = { "Terminal", "Fichiers", "Paramètres", "À propos" };
+enum { APP_TERM = 0, APP_FILES = 1, APP_SETTINGS = 2, APP_ABOUT = 3, APP_EDITOR = 4, APP_MONITOR = 5, APP_COUNT = 6 };
+static const char *APP_NAMES[APP_COUNT] = { "Terminal", "Fichiers", "Paramètres", "À propos", "Notes", "Système" };
 
 /* ---------------- Icônes dessinées en code ---------------- */
 static void icon_logo(fb_t *f, int x, int y, int s, uint32_t c) {
@@ -253,6 +258,14 @@ static void draw_icon(fb_t *f, int app, int x, int y, int s) {
     case APP_TERM: icon_term(f, x, y, s, RGB(20, 20, 30), RGB(120, 255, 160)); break;
     case APP_FILES: icon_files(f, x, y, s); break;
     case APP_SETTINGS: icon_settings(f, x, y, s, RGB(200, 200, 215)); break;
+    case APP_MONITOR:
+        fb_rrect(f,x,y,s,s,s/5,RGB(17,46,54),255);
+        for (int i=0;i<3;i++) fb_rrect(f,x+s/5+i*s/5,y+s*(4-i)/6,s/8,s*(i+1)/6,2,RGB(103,213,232),255);
+        break;
+    case APP_EDITOR:
+        fb_rrect(f, x + s/6, y, s*2/3, s, s/8, RGB(167,243,208), 255);
+        for (int i = 0; i < 3; i++) fb_rrect(f,x+s/3,y+s/3+i*s/6,s/3,2,1,RGB(14,65,68),255);
+        break;
     case APP_ABOUT: icon_about(f, x, y, s, T.accent); break;
     }
 }
@@ -268,7 +281,9 @@ typedef struct {
 
 typedef struct {
     char path[512];
-    char names[300][128]; int isdir[300]; int n, sel, scroll;
+    char names[300][256]; int isdir[300]; int n, sel, scroll;
+    char message[160];
+    long long last_select_ms;
 } files_t;
 
 static void term_push_line(term_t *t, const char *line) {
@@ -402,7 +417,7 @@ static void files_refresh(files_t *fs) {
     struct dirent *e;
     while ((e = readdir(d)) && fs->n < 300) {
         if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
-        snprintf(fs->names[fs->n], sizeof(fs->names[fs->n]), "%.127s", e->d_name);
+        snprintf(fs->names[fs->n], sizeof(fs->names[fs->n]), "%s", e->d_name);
         fs->isdir[fs->n] = (e->d_type == DT_DIR);
         fs->n++;
     }
@@ -414,7 +429,7 @@ static void files_refresh(files_t *fs) {
             if (fs->isdir[j] && !fs->isdir[i]) swap = 1;
             else if (fs->isdir[j] == fs->isdir[i] && strcmp(fs->names[j], fs->names[i]) < 0) swap = 1;
             if (swap) {
-                char tmp[128]; strcpy(tmp, fs->names[i]);
+                char tmp[256]; strcpy(tmp, fs->names[i]);
                 strcpy(fs->names[i], fs->names[j]); strcpy(fs->names[j], tmp);
                 int td = fs->isdir[i]; fs->isdir[i] = fs->isdir[j]; fs->isdir[j] = td;
             }
@@ -448,8 +463,21 @@ static win_t *win_open(int app) {
         if (w->x + w->w > FB.w - 20) w->x = 60;
         if (w->y + w->h > FB.h - TASKBAR_H - 20) w->y = 40;
         strncpy(w->title, APP_NAMES[app], sizeof(w->title) - 1);
-        if (app == APP_TERM) { w->st = calloc(1, sizeof(term_t)); term_spawn(w->st, 80, 24); }
-        if (app == APP_FILES) { w->st = calloc(1, sizeof(files_t)); files_init(w->st); }
+        if (app == APP_TERM) { w->st = calloc(1, sizeof(term_t)); if (w->st) term_spawn(w->st, 80, 24); }
+        if (app == APP_FILES) { w->st = calloc(1, sizeof(files_t)); if (w->st) files_init(w->st); }
+        if (app == APP_MONITOR) w->st = calloc(1,sizeof(monitor_t));
+        if (app == APP_EDITOR) {
+            w->st = calloc(1,sizeof(editor_t));
+            if (w->st) {
+                char path[1024];
+                snprintf(path,sizeof(path),"%s/Documents/Notes.txt",getenv("HOME") ? getenv("HOME") : "/root");
+                editor_load(w->st,path);
+            }
+        }
+        if ((app == APP_TERM || app == APP_FILES || app == APP_EDITOR || app == APP_MONITOR) && !w->st) { w->used = 0; return NULL; }
+        w->w = w->w < FB.w - 20 ? w->w : FB.w - 20;
+        w->h = w->h < FB.h - TASKBAR_H - 20 ? w->h : FB.h - TASKBAR_H - 20;
+        w->x = clampi(w->x,0,FB.w-w->w); w->y = clampi(w->y,0,FB.h-TASKBAR_H-w->h);
         w->z = ztop++;
         for (int j = 0; j < MAX_WIN; j++) wins[j].focused = 0;
         w->focused = 1;
@@ -457,14 +485,29 @@ static win_t *win_open(int app) {
     }
     return NULL;
 }
+static void win_focus(win_t *w);
 static void win_close(win_t *w) {
+    if (w->app == APP_EDITOR && w->st) {
+        editor_t *e = w->st;
+        if (e->dirty && !e->close_armed) {
+            e->close_armed = 1;
+            snprintf(e->message,sizeof(e->message),"Non enregistré : Ctrl+S pour sauver ; refermer pour abandonner.");
+            return;
+        }
+    }
     if (w->app == APP_TERM && w->st) {
         term_t *t = w->st;
         if (t->pid > 0) { kill(t->pid, SIGTERM); }
         if (t->master >= 0) close(t->master);
     }
+    int was_focused = w->focused;
     free(w->st);
     memset(w, 0, sizeof(*w));
+    if (was_focused) {
+        win_t *next = NULL;
+        for (int i=0; i<MAX_WIN; i++) if (wins[i].used && wins[i].state != 2 && (!next || wins[i].z>next->z)) next=&wins[i];
+        if (next) win_focus(next);
+    }
 }
 static void win_focus(win_t *w) {
     w->z = ztop++;
@@ -481,6 +524,84 @@ static win_t *win_at(int x, int y) {
             if (!best || w->z > best->z) best = w;
     }
     return best;
+}
+
+/* Ouvre un vrai document sans remplacer silencieusement un document déjà ouvert. */
+static void open_document(const char *path) {
+    win_t *w = win_open(APP_EDITOR);
+    if (w) {
+        editor_t *e = w->st;
+        memset(e,0,sizeof(*e));
+        editor_load(e,path);
+    }
+}
+static void files_open_selected(files_t *fs) {
+    if (fs->sel < 0 || fs->sel >= fs->n) return;
+    char path[1024];
+    snprintf(path,sizeof(path),"%s%s%s",fs->path,!strcmp(fs->path,"/") ? "" : "/",fs->names[fs->sel]);
+    if (fs->isdir[fs->sel]) {
+        if (strlen(path) >= sizeof(fs->path)) { snprintf(fs->message,sizeof(fs->message),"Chemin trop long."); return; }
+        strcpy(fs->path,path); files_refresh(fs);
+    } else open_document(path);
+}
+static void files_new(files_t *fs, int directory) {
+    for (int i = 1; i < 10000; i++) {
+        char path[1024];
+        snprintf(path,sizeof(path),"%s/%s-%d%s",fs->path,directory ? "Dossier" : "Note",i,directory ? "" : ".txt");
+        int ok;
+        if (directory) ok = mkdir(path,0700) == 0;
+        else {
+            int fd = open(path,O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC,0600);
+            ok = fd >= 0;
+            if (fd >= 0) close(fd);
+        }
+        if (ok) { files_refresh(fs); snprintf(fs->message,sizeof(fs->message),"%s créé.",directory ? "Dossier" : "Document"); if (!directory) open_document(path); return; }
+        if (errno != EEXIST) { snprintf(fs->message,sizeof(fs->message),"Création : %s",strerror(errno)); return; }
+    }
+    snprintf(fs->message,sizeof(fs->message),"Trop de noms existants.");
+}
+static void draw_editor(win_t *w, int cx, int cy, int cw, int ch) {
+    editor_t *e = w->st;
+    fb_rect(&FB,cx,cy,cw,ch,T.win_bg);
+    fb_rect(&FB,cx,cy,cw,34,T.titlebar);
+    fb_rrect(&FB,cx+8,cy+5,92,24,6,T.accent,255);
+    fb_text_c(&FB,cx+54,cy+9,"Enregistrer",1,T.text);
+    fb_clip_t clip = fb_clip_save(&FB);
+    fb_clip_intersect(&FB,cx+110,cy,cw-120,34);
+    fb_text(&FB,cx+110,cy+9,e->path,1,T.text_dim);
+    fb_clip_restore(&FB,clip);
+    int rows = (ch-72)/18, cols = (cw-32)/8;
+    if (rows < 1) rows = 1;
+    if (cols < 1) cols = 1;
+    int row = editor_line(e), col = editor_column(e);
+    if (e->follow) {
+        if (row < e->top) e->top = row;
+        if (row >= e->top+rows) e->top = row-rows+1;
+        if (col < e->left) e->left = col;
+        if (col >= e->left+cols) e->left = col-cols+1;
+        e->follow = 0;
+    }
+    fb_clip_intersect(&FB,cx+12,cy+38,cw-24,rows*18);
+    size_t p = editor_at(e,e->top,0);
+    for (int i = 0; i < rows && p <= e->len; i++) {
+        size_t end = editor_line_end(e,p), start = p;
+        for (int j = 0; j < e->left && start < end; j++) start = editor_next(e,start);
+        size_t finish = start;
+        for (int j = 0; j < cols && finish < end; j++) finish = editor_next(e,finish);
+        char line[4096]; size_t n = finish-start;
+        if (n >= sizeof(line)) n = sizeof(line)-1;
+        memcpy(line,e->text+start,n); line[n] = 0;
+        fb_text_mono(&FB,cx+14,cy+40+i*18,line,T.text);
+        if (end == e->len) break;
+        p = end+1;
+    }
+    if (w->focused && row >= e->top && row < e->top+rows && col >= e->left)
+        fb_rect(&FB,cx+14+(col-e->left)*8,cy+40+(row-e->top)*18,2,16,T.accent);
+    fb_clip_restore(&FB,clip);
+    fb_rect(&FB,cx,cy+ch-28,cw,28,T.titlebar);
+    char status[256];
+    snprintf(status,sizeof(status),"%s L%d C%d | %s",e->dirty ? "*" : "",row+1,col+1,e->message);
+    fb_text(&FB,cx+10,cy+ch-21,status,1,T.text_dim);
 }
 
 /* ---------------- Dessin des applications ---------------- */
@@ -523,21 +644,28 @@ static void draw_files(win_t *w, int cx, int cy, int cw, int ch) {
     files_t *fs = w->st;
     fb_rect(&FB, cx, cy, cw, ch, T.win_bg);
     /* barre d'outils */
-    fb_rect(&FB, cx, cy, cw, 34, T.titlebar);
+    fb_rect(&FB, cx, cy, cw, 68, T.titlebar);
     fb_rrect(&FB, cx + 8, cy + 5, 90, 24, 6, T.panel_hi, 255);
     fb_text(&FB, cx + 20, cy + 13, "< Haut", 1, T.text);
-    fb_text(&FB, cx + 110, cy + 13, fs->path, 1, T.text_dim);
-    int rh = 26, rows = (ch - 40) / rh;
+    fb_rrect(&FB,cx+104,cy+5,88,24,6,T.panel_hi,255);
+    fb_text_c(&FB,cx+148,cy+9,"+ Note",1,T.text);
+    fb_rrect(&FB,cx+198,cy+5,88,24,6,T.panel_hi,255);
+    fb_text_c(&FB,cx+242,cy+9,"+ Dossier",1,T.text);
+    fb_text(&FB,cx+12,cy+42,fs->path,1,T.text_dim);
+    int rh = 26, rows = (ch - 108) / rh;
     for (int i = 0; i < rows; i++) {
         int idx = fs->scroll + i;
         if (idx >= fs->n) break;
-        int ry = cy + 40 + i * rh;
+        int ry = cy + 74 + i * rh;
         if (idx == fs->sel) fb_rrect(&FB, cx + 6, ry, cw - 12, rh - 2, 6, T.accent, 90);
         if (fs->isdir[idx]) icon_files(&FB, cx + 14, ry + 4, 18);
         else fb_rrect(&FB, cx + 16, ry + 5, 14, 16, 3, T.text_dim, 255);
         fb_text(&FB, cx + 44, ry + 8, fs->names[idx], 1, idx == fs->sel ? T.text : T.text);
     }
-    if (fs->n == 0) fb_text(&FB, cx + 20, cy + 60, "(dossier vide)", 1, T.text_dim);
+    if (fs->n == 0) fb_text(&FB, cx + 20, cy + 82, "(dossier vide)", 1, T.text_dim);
+    fb_rect(&FB,cx,cy+ch-28,cw,28,T.titlebar);
+    char status[256]; snprintf(status,sizeof(status),"%d éléments | %s",fs->n,fs->message[0] ? fs->message : "Entrée : ouvrir | F5 : actualiser | Ctrl+N : note");
+    fb_text(&FB,cx+10,cy+ch-21,status,1,T.text_dim);
 }
 static void draw_settings(win_t *w, int cx, int cy, int cw, int ch) {
     (void)w;
@@ -565,6 +693,7 @@ static void draw_settings(win_t *w, int cx, int cy, int cw, int ch) {
     const char *wnames[3] = { "Bleu", "Soleil", "Forêt" };
     for (int i = 0; i < 3; i++) {
         int bx = cx + 24 + i * 120;
+        if (S.wall == i) fb_rrect(&FB,bx-2,y-2,108,66,10,T.accent,255);
         fb_rrect(&FB, bx, y, 104, 62, 8, T.panel_hi, 255);
         int save = S.wall; S.wall = i;
         /* mini aperçu : dégradé + halo */
@@ -575,7 +704,7 @@ static void draw_settings(win_t *w, int cx, int cy, int cw, int ch) {
         fb_circle(&FB, bx + 72, y + 18, 11, T.accent2, 140);
         S.wall = save;
         fb_text_c(&FB, bx + 52, y + 48, wnames[i], 1, T.text);
-        if (S.wall == i) fb_rrect(&FB, bx - 2, y - 2, 108, 66, 10, T.accent, 255), fb_rrect(&FB, bx, y, 104, 62, 8, T.panel_hi, 255);
+
     }
     y += 92;
     fb_text(&FB, cx + 24, y, "Animations", 1, T.text_dim);
@@ -596,6 +725,11 @@ static void draw_settings(win_t *w, int cx, int cy, int cw, int ch) {
             settings_saved < 0 ? "Erreur : réglages non enregistrés." : "Réglages enregistrés automatiquement dans HOME.", 1, T.text_dim);
     fb_text(&FB, cx + 24, y + 126,
             getenv("POWSCRATE_PERSISTENT") ? "Disque de données persistant monté." : "Session live : perdus à l'arrêt sans disque de données.", 1, T.text_dim);
+    fb_text(&FB,cx+24,y+150,"Clavier — F6 pour basculer",1,T.text_dim);
+    fb_rrect(&FB,cx+24,y+174,110,30,7,!S.keyboard_fr ? T.accent : T.panel_hi,255);
+    fb_text_c(&FB,cx+79,y+181,"QWERTY US",1,T.text);
+    fb_rrect(&FB,cx+146,y+174,110,30,7,S.keyboard_fr ? T.accent : T.panel_hi,255);
+    fb_text_c(&FB,cx+201,y+181,"AZERTY FR",1,T.text);
 }
 static void draw_about(win_t *w, int cx, int cy, int cw, int ch) {
     (void)w;
@@ -629,10 +763,37 @@ static void draw_about(win_t *w, int cx, int cy, int cw, int ch) {
     fb_text_c(&FB, cx + cw / 2, cy + 276, buf, 1, T.text_dim);
     fb_text_c(&FB, cx + cw / 2, cy + 320, "Léger. Rapide. Beau.", 1, T.accent2);
     fb_text_c(&FB, cx + cw / 2, cy + 344, "VirtualBox : Ctrl droite libère souris et clavier.", 1, T.text_dim);
-    fb_text_c(&FB, cx + cw / 2, cy + 370, "Ctrl+T : terminal   Ctrl+, : réglages   F2 : widgets", 1, T.text_dim);
+    fb_text_c(&FB, cx + cw / 2, cy + 370, "Ctrl+N : Notes | Ctrl+T : terminal | Alt+Tab : changer", 1, T.text_dim);
+}
+static void draw_monitor(win_t *w,int cx,int cy,int cw,int ch) {
+    monitor_t *m = w->st; monitor_sample(m);
+    fb_rect(&FB,cx,cy,cw,ch,T.win_bg);
+    fb_text(&FB,cx+20,cy+16,"Système — mesures Linux",2,T.text);
+    char line[256];
+    if (m->available) snprintf(line,sizeof(line),"CPU : %d%% | RAM : %ld / %ld Mio",m->cpu_percent,
+        (m->mem_total-m->mem_available)/1024,m->mem_total/1024);
+    else snprintf(line,sizeof(line),"CPU : mesure en cours | RAM : %ld Mio",m->mem_total/1024);
+    fb_text(&FB,cx+20,cy+54,line,1,T.text_dim);
+    snprintf(line,sizeof(line),"Uptime : %.0f s | %d processus affichables (limite 256)",m->uptime,m->count);
+    fb_text(&FB,cx+20,cy+78,line,1,T.text_dim);
+    fb_rect(&FB,cx+12,cy+106,cw-24,26,T.titlebar);
+    fb_text(&FB,cx+20,cy+111,"PID",1,T.text_dim);
+    fb_text(&FB,cx+88,cy+111,"Processus",1,T.text_dim);
+    fb_text(&FB,cx+cw-110,cy+111,"RSS (Kio)",1,T.text_dim);
+    int rows = (ch-166)/24;
+    for (int i=0;i<rows && i+w->content_scroll<m->count;i++) {
+        process_row_t *p = &m->processes[i+w->content_scroll]; int y=cy+140+i*24;
+        snprintf(line,sizeof(line),"%d",p->pid); fb_text(&FB,cx+20,y,line,1,T.text_dim);
+        fb_clip_t clip=fb_clip_save(&FB); fb_clip_intersect(&FB,cx+88,y,cw-210,22);
+        fb_text(&FB,cx+88,y,p->name,1,T.text); fb_clip_restore(&FB,clip);
+        snprintf(line,sizeof(line),"%ld",p->rss_kib); fb_text(&FB,cx+cw-110,y,line,1,T.text);
+    }
+    fb_text(&FB,cx+20,cy+ch-24,"Lecture seule | tri RSS | molette pour défiler",1,T.text_dim);
 }
 static void draw_app(win_t *w, int cx, int cy, int cw, int ch) {
     switch (w->app) {
+    case APP_MONITOR: draw_monitor(w,cx,cy,cw,ch); break;
+    case APP_EDITOR: draw_editor(w,cx,cy,cw,ch); break;
     case APP_TERM: draw_term(w, cx, cy, cw, ch); break;
     case APP_FILES: draw_files(w, cx, cy, cw, ch); break;
     case APP_SETTINGS: draw_settings(w, cx, cy, cw, ch); break;
@@ -652,6 +813,7 @@ static void draw_window(win_t *w) {
     fb_rrect(&FB, x + 1, y + 1, ww - 2, hh - 2, WIN_R - 1, T.win_bg, 255);
     fb_clip_t outer_clip = fb_clip_save(&FB);
     fb_clip_intersect(&FB, x + 1, y + 1, ww - 2, hh - 2);
+    if (w->app == APP_EDITOR) snprintf(w->title,sizeof(w->title),"Notes%s",((editor_t*)w->st)->dirty ? " — modifié" : "");
     /* barre de titre */
     fb_rect(&FB, x + 1, y + 1, ww - 2, TITLE_H, w->focused ? T.titlebar : T.win_bg);
     draw_icon(&FB, w->app, x + 12, y + 8, 20);
@@ -682,8 +844,9 @@ static void draw_window(win_t *w) {
         w->content_scroll = clampi(w->content_scroll, 0, limit > 0 ? limit : 0);
     }
     fb_clip_intersect(&FB, x + 1, y + TITLE_H + 1, ww - 2, hh - TITLE_H - 2);
-    draw_app(w, x + 1, y + TITLE_H + 1 - w->content_scroll,
-             ww - 2, hh - TITLE_H - 2 + w->content_scroll);
+    int pixel_scroll = (w->app == APP_SETTINGS || w->app == APP_ABOUT) ? w->content_scroll : 0;
+    draw_app(w, x + 1, y + TITLE_H + 1 - pixel_scroll,
+             ww - 2, hh - TITLE_H - 2 + pixel_scroll);
     if (w->app == APP_SETTINGS || w->app == APP_ABOUT) {
         int total = w->app == APP_SETTINGS ? 660 : 420;
         int view = hh - TITLE_H - 2;
@@ -778,6 +941,7 @@ static void draw_start(void) {
     fb_text(&FB, x + 24, y + 84, "Épinglé", 1, T.text_dim);
     char q[128]; strcpy(q, search_buf);
     for (char *p = q; *p; p++) if (*p >= 'A' && *p <= 'Z') *p += 32;
+    memset(start_app_rects,0,sizeof(start_app_rects));
     int col = 0, row = 0;
     for (int i = 0; i < APP_COUNT; i++) {
         char nm[64]; strcpy(nm, APP_NAMES[i]);
@@ -870,7 +1034,8 @@ static int desk_rects[APP_COUNT][4];
 static int desk_sel = -1;
 static void draw_desktop_icons(void) {
     for (int i = 0; i < APP_COUNT; i++) {
-        int x = 18, y = 18 + i * 100;
+        int rows = (FB.h-TASKBAR_H-28)/100; if (rows < 1) rows=1;
+        int x = 18+(i/rows)*100, y = 18 + (i%rows)*100;
         desk_rects[i][0] = x; desk_rects[i][1] = y;
         desk_rects[i][2] = 84; desk_rects[i][3] = 88;
         if (i == desk_sel) fb_rrect(&FB, x, y, 84, 88, 10, T.hover, 45);
@@ -880,19 +1045,8 @@ static void draw_desktop_icons(void) {
 }
 
 /* ---------------- Curseur ---------------- */
-static const char *CURSOR[16] = {
-    "X...............", "XX..............", "X.X.............", "X..X............",
-    "X...X...........", "X....X..........", "X.....X.........", "X......X........",
-    "X.......X.......", "X........X......", "X.........X.....", "X..........X....",
-    "X...........X...", "XX.........X....", "X.X........X....", "X..X.......X....",
-};
 static void draw_cursor(void) {
-    for (int dy = 0; dy < 16; dy++)
-        for (int dx = 0; dx < 16; dx++)
-            if (CURSOR[dy][dx] == 'X') {
-                fb_put(&FB, mx + dx + 1, my + dy + 1, RGB(0, 0, 0));
-                fb_put(&FB, mx + dx, my + dy, RGB(255, 255, 255));
-            }
+    cursor_paint(&FB,mx,my,T.accent);
 }
 
 /* ---------------- Rendu complet ---------------- */
@@ -1033,18 +1187,63 @@ static char key_map(int code, int *handled) {
         return 0;
     }
 }
+static const char *key_text(int code, char out[8]) {
+    if (S.keyboard_fr) {
+        if (code >= KEY_1 && code <= KEY_0 && !shift_down) {
+            const char *digits[] = {"&","é","\"","'","(","-","è","_","ç","à"};
+            return digits[code-KEY_1];
+        }
+        if (code >= KEY_1 && code <= KEY_0 && shift_down) { out[0] = "1234567890"[code-KEY_1]; out[1]=0; return out; }
+        if (code == KEY_A) code = KEY_Q;
+        else if (code == KEY_Q) code = KEY_A;
+        else if (code == KEY_W) code = KEY_Z;
+        else if (code == KEY_Z) code = KEY_W;
+        else if (code == KEY_SEMICOLON) return shift_down ? "M" : "m";
+        else if (code == KEY_M) return shift_down ? "?" : ",";
+        else if (code == KEY_COMMA) return shift_down ? "." : ";";
+        else if (code == KEY_DOT) return shift_down ? "/" : ":";
+        else if (code == KEY_SLASH) return shift_down ? "§" : "!";
+        else if (code == KEY_MINUS) return shift_down ? "°" : ")";
+        else if (code == KEY_EQUAL) return shift_down ? "+" : "=";
+        else if (code == KEY_APOSTROPHE) return shift_down ? "%" : "ù";
+        else if (code == KEY_LEFTBRACE) return shift_down ? "¨" : "^";
+        else if (code == KEY_RIGHTBRACE) return shift_down ? "£" : "$";
+        else if (code == KEY_BACKSLASH) return shift_down ? "µ" : "*";
+        else if (code == KEY_GRAVE) return "²";
+    }
+    int handled; out[0] = key_map(code,&handled); out[1] = 0;
+    return handled ? out : NULL;
+}
 static void key_handle(int code, int val) {
     if (code == KEY_LEFTSHIFT || code == KEY_RIGHTSHIFT) { shift_down = val > 0; return; }
+    if (code == KEY_LEFTALT || code == KEY_RIGHTALT) { alt_down = val > 0; return; }
     if (code == KEY_LEFTCTRL || code == KEY_RIGHTCTRL) { ctrl_down = val > 0; return; }
     if (val == 0) return;
+    if ((ctrl_down && code == KEY_W) || (alt_down && code == KEY_F4)) {
+        for (int i=0; i<MAX_WIN; i++) if (wins[i].used && wins[i].focused) { win_close(&wins[i]); return; }
+    }
+    if (alt_down && code == KEY_TAB) {
+        win_t *candidate = NULL;
+        for (int i=0; i<MAX_WIN; i++) if (wins[i].used && !wins[i].focused &&
+            (!candidate || wins[i].z < candidate->z)) candidate = &wins[i];
+        if (candidate) win_focus(candidate);
+        return;
+    }
     if (code == KEY_LEFTMETA) { start_open = !start_open; if (start_open) { start_anim = 0; search_buf[0] = 0; } return; }
     if (code == KEY_ESC) { start_open = 0; widgets_open = 0; return; }
+    if (ctrl_down && code == KEY_N) {
+        int in_files = 0;
+        for (int i=0; i<MAX_WIN; i++) if (wins[i].used && wins[i].focused && wins[i].app == APP_FILES) in_files=1;
+        if (!in_files) { win_open(APP_EDITOR); return; }
+    }
     if (ctrl_down && code == KEY_T) { win_open(APP_TERM); return; }
     if (ctrl_down && code == KEY_COMMA) { win_open(APP_SETTINGS); return; }
+    if (code == KEY_F3) { win_open(APP_MONITOR); return; }
+    if (code == KEY_F6) { S.keyboard_fr = !S.keyboard_fr; if (!demo_mode) settings_saved = settings_save() ? 1 : -1; return; }
     if (code == KEY_F1) { win_open(APP_ABOUT); return; }
     if (code == KEY_F2) { widgets_open = !widgets_open; return; }
     if (start_open) {
-        if (code == KEY_BACKSPACE) { int l = strlen(search_buf); if (l > 0) search_buf[l - 1] = 0; return; }
+        if (code == KEY_BACKSPACE) { int l = strlen(search_buf); if (l > 0) { l--; while (l > 0 && ((unsigned char)search_buf[l] & 0xc0) == 0x80) l--; search_buf[l] = 0; } return; }
         if (code == KEY_ENTER) {
             char q[128]; strcpy(q, search_buf);
             for (char *p = q; *p; p++) if (*p >= 'A' && *p <= 'Z') *p += 32;
@@ -1055,16 +1254,35 @@ static void key_handle(int code, int val) {
             }
             return;
         }
-        int h; char c = key_map(code, &h);
-        if (h && strlen(search_buf) < 120) {
-            int l = strlen(search_buf);
-            search_buf[l] = c; search_buf[l + 1] = 0;
-        }
+        char out[8]; const char *text = key_text(code,out);
+        if (text && strlen(search_buf)+strlen(text) < sizeof(search_buf)) strcat(search_buf,text);
         return;
     }
     /* fenêtre terminal focalisée ? */
     win_t *fw = NULL;
     for (int i = 0; i < MAX_WIN; i++) if (wins[i].used && wins[i].focused) fw = &wins[i];
+    if (fw && fw->app == APP_EDITOR) {
+        editor_t *e = fw->st;
+        if (ctrl_down && code == KEY_S) { editor_save(e); return; }
+        if (ctrl_down && code == KEY_Z) { editor_undo(e); return; }
+        if (ctrl_down) return;
+        if (code == KEY_LEFT) e->pos = editor_prev(e,e->pos);
+        else if (code == KEY_RIGHT) e->pos = editor_next(e,e->pos);
+        else if (code == KEY_HOME) e->pos = editor_line_start(e,e->pos);
+        else if (code == KEY_END) e->pos = editor_line_end(e,e->pos);
+        else if (code == KEY_UP || code == KEY_DOWN || code == KEY_PAGEUP || code == KEY_PAGEDOWN) {
+            int direction = (code == KEY_UP || code == KEY_PAGEUP) ? -1 : 1;
+            int amount = (code == KEY_PAGEUP || code == KEY_PAGEDOWN) ? 12 : 1;
+            int row = editor_line(e) + direction*amount;
+            e->pos = editor_at(e,row > 0 ? row : 0,editor_column(e));
+        } else if (code == KEY_BACKSPACE) editor_delete(e,1);
+        else if (code == KEY_DELETE) editor_delete(e,0);
+        else if (code == KEY_ENTER) editor_insert(e,"\n");
+        else if (code == KEY_TAB) editor_insert(e,"    ");
+        else { char out[8]; const char *text = key_text(code,out); if (text) editor_insert(e,text); }
+        e->follow = 1;
+        return;
+    }
     if (fw && (fw->app == APP_SETTINGS || fw->app == APP_ABOUT) &&
         (code == KEY_PAGEDOWN || code == KEY_PAGEUP)) {
         int limit = (fw->app == APP_SETTINGS ? 660 : 420) - (fw->h - TITLE_H - 2);
@@ -1083,21 +1301,17 @@ static void key_handle(int code, int val) {
         if (code == KEY_DOWN) { term_write(t, "\x1b[B"); return; }
         if (code == KEY_RIGHT) { term_write(t, "\x1b[C"); return; }
         if (code == KEY_LEFT) { term_write(t, "\x1b[D"); return; }
-        int h; char c = key_map(code, &h);
-        if (h) { char s[2] = { c, 0 }; term_write(t, s); }
+        char out[8]; const char *text = key_text(code,out);
+        if (text) term_write(t,text);
         return;
     }
     if (fw && fw->app == APP_FILES) {
         files_t *fs = fw->st;
         if (code == KEY_UP && fs->sel > 0) fs->sel--;
         if (code == KEY_DOWN && fs->sel < fs->n - 1) fs->sel++;
-        if (code == KEY_ENTER && fs->sel >= 0 && fs->isdir[fs->sel]) {
-            char np[600];
-            snprintf(np, sizeof(np), "%s/%s", fs->path, fs->names[fs->sel]);
-            if (strlen(np) >= sizeof(fs->path)) return;
-            strcpy(fs->path, np);
-            files_refresh(fs);
-        }
+        if (code == KEY_ENTER) files_open_selected(fs);
+        if (code == KEY_F5) files_refresh(fs);
+        if (ctrl_down && code == KEY_N) files_new(fs,shift_down);
         if (code == KEY_BACKSPACE) {
             char *p = strrchr(fs->path, '/');
             if (p) { if (p == fs->path) p[1] = 0; else *p = 0; }
@@ -1117,47 +1331,47 @@ static int in_rect(int x, int y, int *r) { return x >= r[0] && x < r[0] + r[2] &
 
 static void app_click_impl(win_t *w, int lx, int ly) {
     ly += w->content_scroll;
-    if (w->app == APP_FILES) {
+    if (w->app == APP_EDITOR) {
+        editor_t *e = w->st;
+        if (ly >= 5 && ly < 29 && lx >= 8 && lx < 100) { editor_save(e); return; }
+        if (ly >= 38 && ly < w->h-TITLE_H-30) {
+            e->pos = editor_at(e,e->top+(ly-40 > 0 ? ly-40 : 0)/18,
+                              e->left+(lx-14 > 0 ? lx-14 : 0)/8);
+            e->follow = 1;
+        }
+    } else if (w->app == APP_FILES) {
         files_t *fs = w->st;
+        if (ly >= 5 && ly < 29) {
+            if (lx >= 104 && lx < 192) { files_new(fs,0); return; }
+            if (lx >= 198 && lx < 286) { files_new(fs,1); return; }
+        }
         if (lx >= 8 && lx < 98 && ly >= 5 && ly < 29) {
             char *p = strrchr(fs->path, '/');
             if (p) { if (p == fs->path) p[1] = 0; else *p = 0; }
             files_refresh(fs);
             return;
         }
-        int idx = fs->scroll + (ly - 40) / 26;
-        if (idx >= 0 && idx < fs->n && ly >= 40) {
-            if (fs->sel == idx && fs->isdir[idx]) {
-                char np[600];
-                snprintf(np, sizeof(np), "%s/%s", fs->path, fs->names[idx]);
-                if (strlen(np) >= sizeof(fs->path)) return;
-            strcpy(fs->path, np);
-                files_refresh(fs);
-            } else fs->sel = idx;
+        int idx = fs->scroll + (ly - 74) / 26;
+        if (idx >= 0 && idx < fs->n && ly >= 74 && ly < w->h-TITLE_H-30) {
+            struct timespec ts; clock_gettime(CLOCK_MONOTONIC,&ts);
+            long long tick = (long long)ts.tv_sec*1000+ts.tv_nsec/1000000;
+            if (fs->sel == idx && tick-fs->last_select_ms <= 400) files_open_selected(fs);
+            else fs->sel = idx;
+            fs->last_select_ms = tick;
         }
     } else if (w->app == APP_SETTINGS) {
-        int y = 64;
-        if (ly >= y + 22 && ly < y + 52) {
-            if (lx >= 24 && lx < 134) { S.dark = 1; theme_apply(); }
-            if (lx >= 146 && lx < 256) { S.dark = 0; theme_apply(); }
-            return;
+        if (ly >= 86 && ly < 116) {
+            if (lx >= 24 && lx < 134) S.dark = 1;
+            if (lx >= 146 && lx < 256) S.dark = 0;
+            theme_apply(); return;
         }
-        y += 52 + 22;
-        for (int i = 0; i < 4; i++) {
-            int bx = 24 + i * 52;
-            if (lx >= bx && lx < bx + 32 && ly >= y && ly < y + 32) { S.accent = i; theme_apply(); return; }
-        }
-        y += 84 + 22;
-        for (int i = 0; i < 3; i++) {
-            int bx = 24 + i * 120;
-            if (lx >= bx && lx < bx + 104 && ly >= y && ly < y + 62) { S.wall = i; wallpaper_render(); return; }
-        }
-        y += 92 + 22;
-        if (lx >= 24 && lx < 76 && ly >= y && ly < y + 26) S.anim = !S.anim;
-        y += 48;
-        if (ly >= y + 24 && ly < y + 54 && lx >= 24 && lx < 314) {
-            int choice = (lx - 24) / 100;
-            if ((lx - 24) % 100 < 90) S.pointer_speed = (choice + 1) * 50;
+        for (int i=0; i<4; i++) if (lx >= 24+i*52 && lx < 56+i*52 && ly >= 160 && ly < 192) { S.accent=i; theme_apply(); return; }
+        for (int i=0; i<3; i++) if (lx >= 24+i*120 && lx < 128+i*120 && ly >= 266 && ly < 328) { S.wall=i; wallpaper_render(); return; }
+        if (lx >= 24 && lx < 76 && ly >= 380 && ly < 406) S.anim = !S.anim;
+        if (ly >= 452 && ly < 482 && lx >= 24 && lx < 314 && (lx-24)%100 < 90) S.pointer_speed = ((lx-24)/100+1)*50;
+        if (ly >= 602 && ly < 632) {
+            if (lx >= 24 && lx < 134) S.keyboard_fr=0;
+            if (lx >= 146 && lx < 256) S.keyboard_fr=1;
         }
     }
 }
@@ -1266,8 +1480,16 @@ static void open_inputs(void) {
     }
     mx = FB.w / 2; my = FB.h / 2;
 }
+static int documents_ready_for_power(void) {
+    for (int i=0; i<MAX_WIN; i++) if (wins[i].used && wins[i].app == APP_EDITOR && ((editor_t*)wins[i].st)->dirty) {
+        snprintf(((editor_t*)wins[i].st)->message,160,"Arrêt bloqué : enregistrez ou fermez ce document explicitement.");
+        win_focus(&wins[i]); needs_redraw = 1; return 0;
+    }
+    return 1;
+}
 static void do_power(int action) {
     if (demo_mode) { power_action = 0; return; }
+    if (!documents_ready_for_power()) { power_action = 0; return; }
     sync();
     if (action == 1) reboot(RB_POWER_OFF);
     else if (action == 2) reboot(RB_AUTOBOOT);
@@ -1351,6 +1573,12 @@ int main(void) {
             } else if (w && w->app == APP_FILES) {
                 files_t *fs = w->st;
                 fs->scroll = clampi(fs->scroll + wheel_delta, 0, fs->n);
+            } else if (w && w->app == APP_MONITOR) {
+                monitor_t *m=w->st;
+                w->content_scroll=clampi(w->content_scroll-wheel_delta*3,0,m->count > 0 ? m->count-1 : 0);
+            } else if (w && w->app == APP_EDITOR) {
+                editor_t *e = w->st;
+                e->top = clampi(e->top-wheel_delta*3,0,editor_lines(e)-1); e->follow = 0;
             } else if (w && (w->app == APP_SETTINGS || w->app == APP_ABOUT)) {
                 int content_height = w->app == APP_SETTINGS ? 660 : 420;
                 int limit = content_height - (w->h - TITLE_H - 2);

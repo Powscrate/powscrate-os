@@ -41,6 +41,18 @@ Exemple : echo Bonjour > ~/Documents/test.txt
 Ce système n'est pas encore sécurisé pour un usage quotidien.
 WELCOME
 fi
+if [ ! -e "$HOME/Documents/Notes.txt" ]; then
+    cat > "$HOME/Documents/Notes.txt" <<'NOTES'
+Bienvenue dans Notes.
+
+Ce document est un vrai fichier de votre dossier Documents.
+Ctrl+S : enregistrer. Ctrl+Z : annuler la dernière modification.
+Flèches, Début, Fin et Page précédente/suivante : déplacer le curseur.
+F6 : basculer entre QWERTY et AZERTY français de base.
+
+Sans disque de données persistant, les modifications sont perdues à l'arrêt.
+NOTES
+fi
 cd "$HOME" || cd /
 
 echo "Powscrate OS — prototype Flux"
