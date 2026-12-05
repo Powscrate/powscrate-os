@@ -81,3 +81,19 @@ python3 tools/boot-test.py --iso
 Journaux, capture PPM et résultat JSON : `os/test-results/`. Le test attend un premier rendu natif, pas seulement un message d'init. Il ne remplace pas les vérifications interactives ci-dessus, ni un vrai test VirtualBox.
 
 Si l'écran reste noir, partager la version de VirtualBox, les réglages vidéo et une capture de l'écran ou du message d'erreur. Une absence de framebuffer doit mener au shell de secours, pas être présentée comme un démarrage graphique réussi.
+
+## Correction du clignotement (rendu hors écran)
+
+Le premier retour VirtualBox a confirmé le démarrage mais signalé des flashs et un bureau peu utilisable. L'ancienne boucle dessinait directement le fond puis chaque fenêtre dans le framebuffer visible, rendant les étapes intermédiaires potentiellement visibles. Le rendu utilise maintenant un tampon RAM 32 bits, puis ne copie vers l'écran que les lignes terminées et modifiées. Le chemin de présentation convertit aussi les sorties 16 et 24 bits. La météo fictive a été retirée du bureau natif.
+
+`make test` vérifie ce chemin de présentation avec AddressSanitizer et UndefinedBehaviorSanitizer. Ce test ne prouve pas la disparition des flashs dans VirtualBox : il faut reconstruire l'image et refaire un essai. Ce n'est pas du page flipping synchronisé au rafraîchissement ; du tearing reste possible.
+
+Pour récupérer le correctif dans un dépôt déjà configuré, vérifier d'abord `git status` et la branche courante. Sur la branche de travail publiée, sans modifications locales, utiliser `git pull --ff-only`, puis :
+
+```sh
+make image
+make check
+make iso
+```
+
+Il n'est pas nécessaire de recompiler le noyau pour ce correctif. Éteindre complètement la VM (ne pas restaurer un état sauvegardé), recharger l'ISO reconstruite dans le lecteur optique, puis redémarrer.

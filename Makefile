@@ -1,5 +1,5 @@
 # Powscrate OS — commandes principales
-.PHONY: all desktop demo kernel image run web clean iso check boot-test
+.PHONY: all desktop demo kernel image run web clean iso check boot-test test
 
 all: desktop
 
@@ -18,6 +18,10 @@ image:
 
 iso:
 	./os/build-iso.sh
+
+test:
+	$(CC) -O1 -g -fsanitize=address,undefined -o /tmp/powscrate-test-presentation tests/test-presentation.c -lm
+	/tmp/powscrate-test-presentation
 
 check:
 	python3 tools/check-image.py

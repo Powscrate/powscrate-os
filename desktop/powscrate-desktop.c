@@ -77,6 +77,34 @@ static void theme_apply(void) {
 
 /* ---------------- État global ---------------- */
 static fb_t FB;
+static fb_t VIDEO;
+static uint8_t *last_frame;
+static int frame_valid;
+
+/* Toutes les primitives dessinent en RAM, jamais dans l'image visible. */
+static void present_frame(void) {
+    if (!VIDEO.base) return;
+    for (int y = 0; y < FB.h; y++) {
+        uint8_t *src = FB.base + (size_t)y * FB.stride;
+        uint8_t *old = last_frame + (size_t)y * FB.stride;
+        if (frame_valid && !memcmp(src, old, (size_t)FB.stride)) continue;
+        if (VIDEO.bpp == 32) {
+            memcpy(VIDEO.base + (size_t)y * VIDEO.stride, src, (size_t)FB.stride);
+        } else {
+            for (int x = 0; x < FB.w; x++) fb_put(&VIDEO, x, y, fb_get(&FB, x, y));
+        }
+        memcpy(old, src, (size_t)FB.stride);
+    }
+    frame_valid = 1;
+}
+
+static void display_cleanup(void) {
+    if (!VIDEO.base) return;
+    int tty = open("/dev/tty0", O_RDWR);
+    if (tty >= 0) { ioctl(tty, KDSETMODE, KD_TEXT); close(tty); }
+    fb_close(&VIDEO);
+    free(last_frame);
+}
 static uint32_t *wall = NULL;      /* fond d'écran pré-rendu */
 static int demo_mode = 0;
 
@@ -589,8 +617,8 @@ static void draw_taskbar(void) {
     fb_rect_alpha(&FB, 0, y, FB.w, TASKBAR_H, T.panel, 205);
     fb_rect(&FB, 0, y, FB.w, 1, T.panel_hi);
     /* météo à gauche */
-    fb_text(&FB, 16, y + 12, "21°", 2, T.text);
-    fb_text(&FB, 16, y + 34, "Ensoleillé", 1, T.text_dim);
+    fb_text(&FB, 16, y + 12, "Flux", 2, T.text);
+    fb_text(&FB, 16, y + 34, "Widgets", 1, T.text_dim);
     /* groupe centré : Démarrer + fenêtres */
     int n = 0;
     for (int i = 0; i < MAX_WIN; i++) if (wins[i].used) n++;
@@ -740,7 +768,7 @@ static void draw_widgets(void) {
     fb_text(&FB, x + 24, sy + 24, rb, 1, T.text_dim);
     fb_rrect(&FB, x + 24, sy + 44, w - 48, 10, 5, T.panel_hi, 255);
     fb_rrect(&FB, x + 24, sy + 44, (w - 48) * ramP / 100, 10, 5, T.accent, 255);
-    snprintf(rb, sizeof(rb), "Météo : 21° Ensoleillé");
+    snprintf(rb, sizeof(rb), "Météo : service non disponible");
     fb_text(&FB, x + 24, sy + 72, rb, 1, T.text_dim);
 }
 
@@ -791,6 +819,7 @@ static void render(void) {
     if (start_open) draw_start();
     draw_taskbar();
     draw_cursor();
+    present_frame();
 }
 
 /* ---------------- Entrées : souris (/dev/input/mice) ---------------- */
@@ -1108,6 +1137,15 @@ int main(void) {
         if (fb_open(&FB, fbpath, cw, ch) != 0) { fprintf(stderr, "Impossible d'ouvrir %s\n", fbpath); return 1; }
         if (FB.capture) { fprintf(stderr, "Pas de framebuffer utilisable\n"); fb_close(&FB); return 1; }
     }
+    if (!demo_mode) {
+        VIDEO = FB;
+        if (fb_open(&FB, NULL, VIDEO.w, VIDEO.h) != 0) {
+            fb_close(&VIDEO); return 1;
+        }
+        last_frame = malloc(FB.maplen);
+        if (!last_frame) { fb_close(&FB); fb_close(&VIDEO); return 1; }
+        atexit(display_cleanup);
+    }
     theme_apply();
     wallpaper_render();
     if (!demo_mode) {
@@ -1163,7 +1201,7 @@ int main(void) {
             wheel_delta = 0;
         }
         render();
-        usleep(16000);
+        usleep(33000);
     }
     return 0;
 }

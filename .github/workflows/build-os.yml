@@ -6,12 +6,16 @@ on:
       - 'desktop/**'
       - 'os/**'
       - 'tools/**'
+      - 'tests/**'
+      - 'Makefile'
       - '.github/workflows/build-os.yml'
   pull_request:
     paths:
       - 'desktop/**'
       - 'os/**'
       - 'tools/**'
+      - 'tests/**'
+      - 'Makefile'
       - '.github/workflows/build-os.yml'
 permissions:
   contents: read
@@ -25,6 +29,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y build-essential flex bison bc libssl-dev libelf-dev busybox-static cpio gzip qemu-system-x86 grub-pc-bin grub-efi-amd64-bin grub-common xorriso mtools
+      - name: Test framebuffer presentation
+        run: make test
       - name: Build kernel, initramfs and live ISO
         run: make kernel image iso
       - name: Check initramfs
