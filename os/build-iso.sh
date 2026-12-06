@@ -8,35 +8,64 @@ done
 [ -s bzImage ] && [ -s initramfs.cpio.gz ] || {
     echo "Exécutez make kernel image avant make iso." >&2; exit 1;
 }
+
 mkdir -p iso-root/boot/grub
 cp bzImage iso-root/boot/bzImage
 cp initramfs.cpio.gz iso-root/boot/initramfs.cpio.gz
+
+# Splash de démarrage (généré, pas de dépendance externe).
+python3 ../tools/make-boot-splash.py iso-root/boot/grub/splash.png
+
 cat > iso-root/boot/grub/grub.cfg <<'GRUB'
 set timeout=5
 set default=0
+
 insmod all_video
-set gfxmode=800x600x32,800x600,auto
+insmod gfxterm
+insmod png
+insmod jpeg
+
+if loadfont /boot/grub/fonts/unicode.pf2; then
+  true
+elif loadfont unicode; then
+  true
+fi
+
+set gfxmode=1024x768,800x600,auto
 set gfxpayload=keep
 terminal_output gfxterm
 
-function powscrate_boot {
-    terminal_output console
-    set gfxmode=$1
+background_image /boot/grub/splash.png
+set color_normal=light-gray/black
+set color_highlight=white/dark-gray
+set menu_color_normal=light-gray/black
+set menu_color_highlight=white/dark-gray
+set menu_color_border=black/black
+
+menuentry 'Powscrate OS - Demarrer (recommande)' {
     set gfxpayload=keep
-    terminal_output gfxterm
-    linux /boot/bzImage console=tty0 console=ttyS0,115200 video=$2
+    linux /boot/bzImage quiet loglevel=3 splash console=tty0 video=1024x768
     initrd /boot/initramfs.cpio.gz
 }
-menuentry 'Powscrate — Compact 800x600 (portable / fenetre)' {
-    powscrate_boot 800x600x32,800x600,auto 800x600
-}
-menuentry 'Powscrate — Standard 1024x768' {
-    powscrate_boot 1024x768x32,1024x768,auto 1024x768
-}
-menuentry 'Powscrate — Large 1280x720 (plein ecran)' {
-    powscrate_boot 1280x720x32,1280x720,auto 1280x720
+
+menuentry 'Powscrate OS - Mode compact (800x600)' {
+    set gfxpayload=keep
+    linux /boot/bzImage quiet loglevel=3 splash console=tty0 video=800x600
+    initrd /boot/initramfs.cpio.gz
 }
 
+menuentry 'Powscrate OS - Mode large (1280x720)' {
+    set gfxpayload=keep
+    linux /boot/bzImage quiet loglevel=3 splash console=tty0 video=1280x720
+    initrd /boot/initramfs.cpio.gz
+}
+
+menuentry 'Powscrate OS - Mode sans echec (debug)' {
+    set gfxpayload=keep
+    linux /boot/bzImage loglevel=7 console=tty0 console=ttyS0,115200 video=800x600
+    initrd /boot/initramfs.cpio.gz
+}
 GRUB
+
 grub-mkrescue -o powscrate-os.iso iso-root
 echo 'ISO live expérimentale : os/powscrate-os.iso (sans installation ; disque de données facultatif)'

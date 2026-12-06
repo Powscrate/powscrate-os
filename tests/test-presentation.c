@@ -214,9 +214,9 @@ int main(void) {
     assert(metrics->mem_total>0 && metrics->count>0);
     for (int i=1;i<metrics->count;i++) assert(metrics->processes[i-1].rss_kib>=metrics->processes[i].rss_kib);
     win_t settings_probe = {.app=APP_SETTINGS};
-    app_click_impl(&settings_probe,24+2*52+16,176); assert(S.accent==2);
-    app_click_impl(&settings_probe,250,465); assert(S.pointer_speed==150);
-    app_click_impl(&settings_probe,180,610); assert(S.keyboard_fr==1);
+    app_click_impl(&settings_probe,282,170); assert(S.accent==2);
+    app_click_impl(&settings_probe,396,500); assert(S.pointer_speed==150);
+    app_click_impl(&settings_probe,430,615); assert(S.keyboard_fr==1);
     S.keyboard_fr=0;
     system_window->x=440; system_window->y=45; system_window->w=350; system_window->h=400;
     document_window->x=16; document_window->y=40; document_window->w=410; document_window->h=430;
